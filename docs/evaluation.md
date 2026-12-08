@@ -284,12 +284,14 @@ command takes by a name you give:
 - the output directory of `analyze-study` and the `out_dir` of `export-demo`;
 - `embed-audio`'s `--archive` and `--vectors`, and the vector cache that
   `recommend --vectors` reads;
+- `tuning`'s `--queries` and `profile_training`'s `--profiles`, which they read;
+- the vector cache that `scripts/profile_catalog.py --vectors` reads;
 - the baseline, the report it names and the run file of the
   [evaluation gate](#the-evaluation-gate) (see "What it reads").
 
-The `analyze-study` ratings directory and `--data-dir` (for every command that
-takes one, and where `ingest` writes the catalog) are not confined: they may be
-anywhere.
+Any other path that a command takes by a name you give is not confined, and may
+be anywhere. That includes the `analyze-study` ratings directory and `--data-dir`
+(for every command that takes one, and where `ingest` writes the catalog).
 
 Each line is checked against `src/musicdiscovery/feedback-log.schema.json`. A
 line that is not JSON, does not match the schema, or names a rated track that is

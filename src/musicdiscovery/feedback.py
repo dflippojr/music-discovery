@@ -77,9 +77,12 @@ def read_log(path: Path) -> LogRead:
     command takes by name: the `evaluate` `--out-dir`, `--queries` and
     `--profiles`; the `analyze-study` and `export-demo` output directories; the
     `embed-audio` `--archive` and `--vectors` (the cache that `recommend`
-    also reads through `--vectors`); and the `eval_gate` baseline, the report
-    it names, and the run file. The `analyze-study` ratings directory and
-    `--data-dir` are not confined. docs/evaluation.md has the same list.
+    also reads through `--vectors`); the `tuning` `--queries` and
+    `profile_training` `--profiles` files; the `profile_catalog` script's
+    `--vectors` cache; and the `eval_gate` baseline, the report it names, and
+    the run file. Any other path a command takes by name, including the
+    `analyze-study` ratings directory and `--data-dir`, is not confined.
+    docs/evaluation.md has the same list.
     """
     try:
         # newline="" stops a bare \r from ending a line; split("\n") below does that.
