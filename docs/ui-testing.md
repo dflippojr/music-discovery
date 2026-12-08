@@ -85,6 +85,7 @@ recovery procedure below before starting again.
 | S2 rating/validation | /study.html; lists A/B | Next task disabled until all ten tracks rated and preference chosen. Toggle up/down, new-to-me; preference A/B/none. Next advances and clears seed/qualities for the next task. | Reload offers "Resume my session" (same task, ratings, new-to-me ticks and preference, same session id) or "Start over" (new session, kept copy deleted). Leaving after a rating asks first (`beforeunload`). No server writes or audit; progress is kept only in the tab's `sessionStorage`. |
 | S3 complete/export | /study.html; Task 1 | Complete all five tasks; Finish leads to All done. Download synthetic study JSON: five complete tasks, ten ratings each, preference, new-to-me flags, random ID, blind rankers only in file. | Reload before export resumes on All done; after export it returns to consent (the kept copy is deleted) with no leave prompt. Downloaded file remains valid independently. |
 | E1 unavailable/recovery | both pages | Locally intercept catalog with 503: visible load alert, busy removed. Intercept sources with 503: source unavailable status, retry enabled, licenses and ratings usable. Remove interception and retry: source links recovered once, choices/ratings unchanged. Restore routes. | Reload with routes removed restores healthy page. |
+| L1 link to results | /; ten results | Pick Synthetic track 100, like Calmer, exclude the seed artist, choose Baseline: the fragment becomes `#seed=100&like=less%3Aenergy&ranker=baseline&exclude=1`. Copy link fills "Link to these results" with the page URL and says it was copied, or selects the field when the clipboard is refused. The link in a fresh page restores seed, quality, exclusion, ranker and the same ten titles; clearing the search clears results and fragment. Visiting /study.html and going Back restores the linked results. | Reload of the linked URL restores its settings; ratings are not in the link. No audit/backend. |
 | N1 links/navigation | both pages | Open local source and license popup, verify synthetic stub, close popup. Fresh deep link /study.html starts consent. Navigate between URLs and browser Back returns useful page. | Back may restore browser page cache or fresh state; no promised persisted study. |
 
 CRUD and audit logs: not applicable; this is a static, read-only catalog with
@@ -121,7 +122,9 @@ font at default scaling. Source/license popups must remain local.
 npm with committed package-lock.json. playwright.config.mjs and tests/ui/*.spec.mjs
 use Playwright Test with desktop Chromium light/dark and iPhone SE WebKit
 light/dark projects. journeys.spec.mjs runs in the two light projects only;
-layout.spec.mjs and accessibility.spec.mjs run in all four. Command: npm run test:ui -- --workers=1. No retries/skips.
+layout.spec.mjs and accessibility.spec.mjs run in all four. Keyboard-only demo and study
+journeys, rotation mid-query, short and 2560 px viewports, and the link box,
+resume and All done breakpoints were added by the 2026-12-08 pass (#268). Command: npm run test:ui -- --workers=1. No retries/skips.
 webServer runs npm run ui:start with reuseExistingServer=false and local
 health readiness. Global teardown invokes npm run ui:stop; each fresh browser
 context rejects external requests. Run npm run ui:stop even after interruption.

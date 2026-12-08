@@ -180,3 +180,37 @@ test("N1: local popups, deep link and browser Back", async ({ page, baseURL }) =
   await ready(page, "/study.html"); await expect(page.getByRole("button", { name: "I agree, start" })).toBeVisible();
   await page.goBack(); await expect(page.getByRole("heading", { name: "Music discovery demo", exact: true })).toBeVisible();
 });
+
+// Added by the 2026-12-08 pass (#268): the shareable link through the real launcher, also on
+// the iPhone SE WebKit project. Parser edge cases stay in tests/demo/browser.test.mjs.
+test("L1: link to results reopens the same settings and results, and Back restores them", async ({ page, context }) => {
+  await ready(page); await pickSeed(page);
+  await page.getByRole("button", { name: /^Calmer/ }).click();
+  await page.getByRole("checkbox", { name: "Exclude the seed artist" }).check();
+  await page.getByRole("radio", { name: /^Baseline/ }).check();
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("#seed=100&like=less%3Aenergy&ranker=baseline&exclude=1");
+  const titles = await page.locator(".md-title").allTextContents();
+  expect(titles).toHaveLength(10);
+  await page.getByRole("button", { name: "Copy link to these results" }).click();
+  // Headless Chromium has no clipboard permission and falls back to the selected field.
+  await expect(page.locator(".md-status")).toHaveText(/^(Link copied\.|The link could not be copied automatically\. It is selected in the field below\.)$/);
+  await expect(page.getByRole("textbox", { name: "Link to these results", includeHidden: true })).toHaveValue(page.url());
+
+  const shared = await context.newPage();
+  try {
+    await ready(shared, "/" + new URL(page.url()).hash);
+    await expect(shared.getByRole("combobox")).toHaveValue("Synthetic track 100 — artist0");
+    await expect(shared.getByRole("button", { name: /^Calmer/ })).toHaveAttribute("data-state", "like");
+    await expect(shared.getByRole("checkbox", { name: "Exclude the seed artist" })).toBeChecked();
+    await expect(shared.getByRole("radio", { name: /^Baseline/ })).toBeChecked();
+    await expect(shared.locator(".md-title")).toHaveText(titles);
+    await shared.getByRole("combobox").fill("");
+    await expect(shared.locator(".md-result")).toHaveCount(0);
+    await expect.poll(() => shared.evaluate(() => location.hash)).toBe("");
+  } finally { await shared.close(); }
+
+  await ready(page, "/study.html"); await page.goBack();
+  await expect(page.locator(".md-title")).toHaveText(titles);
+  await expect(page.getByRole("button", { name: /^Calmer/ })).toHaveAttribute("data-state", "like");
+  await ready(page, "/"); await expect(page.locator(".md-result")).toHaveCount(0);
+});
