@@ -273,6 +273,17 @@ def test_cli_refuses_a_report_directory_outside_the_working_directory(
     assert "outside the working directory" in capsys.readouterr().err
 
 
+def test_cli_reads_ratings_from_outside_the_working_directory(
+    ratings, tmp_path, monkeypatch
+):
+    # The ratings directory is not confined (docs/evaluation.md); only --out-dir is.
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert main(["analyze-study", str(ratings), "--date", "2026-10-20"]) == 0
+    assert (work / "reports" / "listener-study-2026-10-20.md").is_file()
+
+
 def test_schema_allows_only_the_documented_fields():
     schema = study._schema()
     assert set(schema["properties"]) == TOP_LEVEL_FIELDS

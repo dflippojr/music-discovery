@@ -73,7 +73,13 @@ def _line_problem(validator: Draft202012Validator, body: Any) -> str | None:
 def read_log(path: Path) -> LogRead:
     """Read every line of `path`; good events are kept and bad lines described.
 
-    Like the other commands' paths, `path` must be inside the working directory.
+    `path` must be inside the working directory. So must the other paths a
+    command takes by name: the `evaluate` `--out-dir`, `--queries` and
+    `--profiles`; the `analyze-study` and `export-demo` output directories; the
+    `embed-audio` `--archive` and `--vectors` (the cache that `recommend`
+    also reads through `--vectors`); and the `eval_gate` baseline, the report
+    it names, and the run file. The `analyze-study` ratings directory and
+    `--data-dir` are not confined. docs/evaluation.md has the same list.
     """
     try:
         # newline="" stops a bare \r from ending a line; split("\n") below does that.

@@ -1,8 +1,10 @@
 """Keep user-supplied paths inside the working directory.
 
-One check for every module that reads or writes a path the user names. It takes
-the error class to raise, so the modules that raise their own error can share it
-without importing each other's.
+One check for the modules that read or write a path the user names. Not every
+such path uses it: `--data-dir` and the `analyze-study` ratings directory do not
+(docs/evaluation.md lists the paths that do). It takes the error class to raise,
+so the modules that raise their own error can share it without importing each
+other's.
 """
 
 from pathlib import Path
