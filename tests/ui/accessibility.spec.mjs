@@ -281,3 +281,58 @@ for (const path of ["/", "/study.html"]) {
     }
   });
 }
+
+// Added by the 2026-12-08 pass (#268): whole journeys with the keyboard alone.
+async function tabTo(page, locator, limit = 120) {
+  for (let i = 0; i < limit; i += 1) {
+    if (await locator.evaluate(element => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(locator, "reachable with Tab").toBeFocused();
+}
+
+test("keyboard only: demo search, quality, ranker, exclusion, rating, score detail and export", async ({ page }) => {
+  await ready(page);
+  const input = page.getByRole("combobox");
+  await page.keyboard.press("Tab"); await expect(input).toBeFocused();
+  await page.keyboard.type("Synthetic track 100"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("Synthetic track 100 — artist0"); await expect(page.locator(".md-result")).toHaveCount(10);
+  const calmer = page.getByRole("button", { name: /^Calmer/ });
+  await tabTo(page, calmer); await page.keyboard.press("Space"); await expect(calmer).toHaveAttribute("data-state", "like");
+  const exclude = page.getByRole("checkbox", { name: "Exclude the seed artist" });
+  await tabTo(page, exclude); await page.keyboard.press("Space"); await expect(exclude).toBeChecked();
+  const hybrid = page.getByRole("radio", { name: /^Hybrid/ }), baseline = page.getByRole("radio", { name: /^Baseline/ });
+  await tabTo(page, hybrid); await page.keyboard.press("ArrowDown");
+  await expect(baseline).toBeChecked(); await expect(baseline).toBeFocused();
+  expect((await page.locator(".md-meta").allTextContents()).every(text => !text.startsWith("artist0 ·"))).toBe(true);
+  const first = page.locator(".md-result").first();
+  const up = first.getByRole("button", { name: /^Thumbs up/ });
+  await tabTo(page, up); await page.keyboard.press("Enter"); await expect(up).toHaveAttribute("aria-pressed", "true");
+  const summary = first.locator("details.md-score summary");
+  await tabTo(page, summary); await page.keyboard.press("Space"); await expect(first.locator("details.md-score")).toHaveAttribute("open", "");
+  const exp = page.getByRole("button", { name: "Export my ratings" });
+  await tabTo(page, exp, 200);
+  const event = page.waitForEvent("download"); await page.keyboard.press("Enter");
+  expect((await event).suggestedFilename()).toBe("music-discovery-ratings.json");
+  await tabTo(page, page.getByRole("button", { name: "Copy link to these results" }), 200); await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Link to these results", includeHidden: true })).toHaveValue(page.url());
+});
+
+test("keyboard only: study consent, seed, ten ratings, preference and next task", async ({ page }) => {
+  await ready(page, "/study.html");
+  await tabTo(page, page.getByRole("button", { name: "I agree, start" })); await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Task 1 of 5", exact: true })).toBeFocused();
+  const input = page.getByRole("combobox");
+  await tabTo(page, input); await page.keyboard.type("Synthetic track 100"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("Synthetic track 100 — artist0");
+  await tabTo(page, page.getByRole("button", { name: "Show the two lists" })); await page.keyboard.press("Enter");
+  await expect(page.locator(".md-result")).toHaveCount(10);
+  for (const up of await page.getByRole("button", { name: /^Thumbs up/ }).all()) {
+    await tabTo(page, up); await page.keyboard.press("Space"); await expect(up).toHaveAttribute("aria-pressed", "true");
+  }
+  const listA = page.getByRole("radio", { name: "List A", exact: true });
+  await tabTo(page, listA); await page.keyboard.press("Space"); await expect(listA).toBeChecked();
+  const next = page.getByRole("button", { name: "Next task", exact: true });
+  await tabTo(page, next); await expect(next).toBeEnabled(); await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Task 2 of 5", exact: true })).toBeFocused();
+});
