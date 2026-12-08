@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
@@ -258,9 +258,20 @@ def _make_streams_safe() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Parse commands and report features that are not implemented yet."""
-    _make_streams_safe()
+# Each subcommand built by build_parser maps to the handler that runs it.
+COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "ingest": lambda args: _run_ingest(args.data_dir),
+    "recommend": _run_recommend,
+    "evaluate": _run_evaluate,
+    "embed-audio": _run_embed_audio,
+    "export-demo": _run_export_demo,
+    "analyze-study": _run_analyze_study,
+    "feedback-report": _run_feedback_report,
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser for every subcommand; COMMANDS holds their handlers."""
     parser = argparse.ArgumentParser(prog="musicdiscovery", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
@@ -397,32 +408,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Summarise a feedback log downloaded from the demo page",
     )
     feedback.add_argument("log", type=Path, help="the downloaded .jsonl feedback log")
+    return parser
 
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse the command line and run the chosen command."""
+    _make_streams_safe()
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
-
-    if args.command == "ingest":
-        return _run_ingest(args.data_dir)
-
-    if args.command == "recommend":
-        return _run_recommend(args)
-
-    if args.command == "evaluate":
-        return _run_evaluate(args)
-
-    if args.command == "embed-audio":
-        return _run_embed_audio(args)
-
-    if args.command == "export-demo":
-        return _run_export_demo(args)
-
-    if args.command == "analyze-study":
-        return _run_analyze_study(args)
-
-    if args.command == "feedback-report":
-        return _run_feedback_report(args)
-
-    print(f"{args.command}: not implemented yet", file=sys.stderr)
-    return 1
+    return COMMANDS[args.command](args)
