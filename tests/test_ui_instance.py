@@ -1311,3 +1311,74 @@ def test_every_teardown_caller_shows_it_stops_only_its_own_instance():
     for proof in TEARDOWN_CALLERS.values():
         if proof.startswith("test_"):
             assert f"def {proof}(" in tests, f"{proof} no longer exists"
+
+
+# The launcher's CSP before #256 made it the shared one; loosening it is a gate change.
+SHARED_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "form-action 'none'; object-src 'none'"
+)
+
+
+def test_shared_csp_is_the_launcher_csp(launcher):
+    source = json.loads((ROOT / "scripts/csp.json").read_text(encoding="utf-8"))
+    assert source == {"policy": SHARED_CSP}
+    assert launcher.CSP == SHARED_CSP
+
+
+def browser_test_server_csp(bundle):
+    """The CSP header the static server of tests/demo/browser.test.mjs sends."""
+    script = (
+        'import { startStaticServer } from "./tests/demo/static-server.mjs";'
+        "const { server, base } = await startStaticServer(process.env.BUNDLE);"
+        "try {"
+        "  const response = await fetch(base);"
+        "  await response.text();"
+        '  const csp = response.headers.get("content-security-policy");'
+        "  console.log(JSON.stringify(csp));"
+        "} finally { server.close(); }"
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        env={**os.environ, "BUNDLE": str(bundle)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def test_browser_test_server_sends_the_launcher_csp(launcher, tmp_path):
+    # Both demo test servers must send one CSP (#256), so a page change that only
+    # one of them allows fails in both suites.
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.html").write_text("<!doctype html><title>Synthetic</title>")
+    server = launcher.ExclusiveHTTPServer(
+        ("127.0.0.1", 0), partial(launcher.Handler, directory=str(bundle))
+    )
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
+    thread.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as page:
+            launcher_csp = page.headers["Content-Security-Policy"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert browser_test_server_csp(bundle) == launcher_csp
+
+
+def test_browser_test_takes_its_csp_from_the_shared_source():
+    # The route.fulfill pages in browser.test.mjs send the CSP constant themselves.
+    source = (ROOT / "tests/demo/browser.test.mjs").read_text(encoding="utf-8")
+    assert 'import { CSP } from "../../scripts/csp.mjs";' in source
+    assert 'import { startStaticServer } from "./static-server.mjs";' in source
+    assert re.search(r"\b(const|let|var)\s+CSP\b", source) is None
+    assert "default-src" not in source

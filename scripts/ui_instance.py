@@ -26,10 +26,9 @@ HANDLE = DATA / "instance.json"
 DEFAULT_PORT = 4173
 FIXTURE_TIMEOUT = 30
 POLL_INTERVAL = 0.1
-CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "form-action 'none'; object-src 'none'"
-)
+# One Content-Security-Policy for both demo test servers: this launcher and the static
+# server of tests/demo/browser.test.mjs read it from scripts/csp.json.
+CSP = json.loads((ROOT / "scripts" / "csp.json").read_text(encoding="utf-8"))["policy"]
 
 
 def validate_environment():

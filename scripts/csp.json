@@ -1,0 +1,3 @@
+{
+  "policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; object-src 'none'"
+}
