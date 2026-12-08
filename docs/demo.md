@@ -110,8 +110,14 @@ The fixture build also exports a 400-track catalog shaped like the real one
 `.demo-fixture/shape`, and the parity test checks its exclusion queries too.
 
 The browser test serves the bundle with `Content-Security-Policy: default-src
-'self'; script-src 'self'; style-src 'self'`, fails on any console error, runs
-axe-core in light and dark mode, and checks there is no horizontal scroll at 320 px.
+'self'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action
+'none'; object-src 'none'`, fails on any console error, runs axe-core in light
+and dark mode, and checks there is no horizontal scroll at 320 px. Both demo test
+servers send this one CSP: the browser test's static server
+(`tests/demo/static-server.mjs`, through `scripts/csp.mjs`) and the UI launcher
+(`scripts/ui_instance.py`) read it from its single source, `scripts/csp.json`.
+`tests/test_ui_instance.py::test_browser_test_server_sends_the_launcher_csp`
+fails when the two servers send different values.
 The page uses no inline scripts, styles, handlers or third-party files.
 
 ## Score detail

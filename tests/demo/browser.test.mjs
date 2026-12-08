@@ -1,23 +1,22 @@
 // Browser checks for the standalone page, served from a local static server under the
-// CSP dflippojr.dev uses: CSP, console errors, the toggle, axe-core in light and dark,
-// 320 px layout, ratings and export. Needs `npm install` and `npx playwright install chromium`
+// shared CSP in scripts/csp.json, the one scripts/ui_instance.py also sends: CSP, console
+// errors, the toggle, axe-core in light and dark, 320 px layout, ratings and export. Needs `npm install` and `npx playwright install chromium`
 // and a bundle built by `python scripts/build_demo_fixture.py <dir>` (DEMO_BUNDLE).
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import libCoverage from "istanbul-lib-coverage";
 import libReport from "istanbul-lib-report";
 import reports from "istanbul-reports";
 import { chromium } from "playwright";
 import v8ToIstanbul from "v8-to-istanbul";
+import { CSP } from "../../scripts/csp.mjs";
 import { FETCH_DEADLINE_MS } from "../../src/musicdiscovery/demo/ui.js";
+import { startStaticServer } from "./static-server.mjs";
 
 const bundle = resolve(process.env.DEMO_BUNDLE ?? ".demo-fixture");
 const axeSource = readFileSync(resolve("node_modules/axe-core/axe.min.js"), "utf8");
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self'";
 
 // Coverage of the demo and study scripts, merged over every test and written as lcov for
 // SonarCloud when COVERAGE_DIR is set.
@@ -41,24 +40,7 @@ let browser;
 let base;
 
 before(async () => {
-  server = createServer((req, res) => {
-    const name = req.url === "/" ? "index.html" : normalize(decodeURIComponent(req.url.slice(1))).replace(/^(\.\.[/\\])+/, "");
-    if (name === "stalled-body.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.write("{"); // Headers arrive, but the synthetic JSON body never ends.
-      return;
-    }
-    try {
-      const body = readFileSync(join(bundle, name));
-      res.writeHead(200, { "content-type": TYPES[extname(name)] ?? "application/octet-stream", "content-security-policy": CSP });
-      res.end(body);
-    } catch {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  base = `http://127.0.0.1:${server.address().port}/`;
+  ({ server, base } = await startStaticServer(bundle));
   browser = await chromium.launch();
 });
 
