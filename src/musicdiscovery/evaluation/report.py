@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import platform
 from collections.abc import Sequence
 from datetime import date
+from importlib import metadata
 from pathlib import Path
 
 from musicdiscovery import paths
@@ -18,6 +20,42 @@ from musicdiscovery.rankers import EvaluationError
 DATASET_VERSION = "FMA dataset v1 (archive files dated 2017-04-01), small subset"
 BENCHMARKS = ("queries", "profiles", "all")
 DEFAULT_REPORT_DIR = Path("reports")
+# The libraries whose versions can move the scores (#253). The audio ones are
+# recorded only when `audio-embedding` ran, since only that ranker loads them.
+LIBRARIES = ("numpy", "pandas", "pyarrow", "jsonschema")
+AUDIO_LIBRARIES = ("sentence-transformers", "torch")
+
+
+def _installed(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def environment(ranker_names: Sequence[str] = ()) -> dict:
+    """The Python, platform and library versions that produced a report.
+
+    A library that is not installed is recorded as None. `eval_gate` does not
+    compare this object, so a baseline without it stays comparable.
+    """
+    names = list(LIBRARIES)
+    if "audio-embedding" in ranker_names:
+        names += AUDIO_LIBRARIES
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        **{name: _installed(name) for name in names},
+    }
+
+
+def _environment_line(env: dict) -> str:
+    libraries = ", ".join(
+        f"{name} {version or 'not installed'}"
+        for name, version in env.items()
+        if name not in ("python", "platform")
+    )
+    return f"- Environment: Python {env['python']} on {env['platform']}; {libraries}"
 
 
 def catalog_version(manifest_path: Path | None, catalog: Catalog) -> dict:
@@ -104,7 +142,7 @@ def _sparsity_note(results: dict) -> list[str]:
     ]
 
 
-def _version_lines(version: dict) -> list[str]:
+def _version_lines(version: dict, env: dict | None = None) -> list[str]:
     lines = [
         "## Catalog version",
         "",
@@ -116,6 +154,8 @@ def _version_lines(version: dict) -> list[str]:
             f"- Ingest version: {version['ingest_version']}",
             f"- Source archive SHA1: `{version['source_sha1']}`",
         ]
+    if env is not None:
+        lines.append(_environment_line(env))
     lines.append("")
     return lines
 
@@ -126,8 +166,11 @@ def render_report(
     report_date: date,
     queries_path: str,
     extra: Sequence[str] = (),
+    env: dict | None = None,
 ) -> str:
-    """The query benchmark report; `extra` lines go just before the limits."""
+    """The query benchmark report; `extra` lines go just before the limits.
+
+    `env`, from `environment`, adds its line to the catalog version section."""
     names = list(results["rankers"])
     lines = [
         f"# Offline evaluation, {report_date.isoformat()}",
@@ -145,7 +188,7 @@ def render_report(
         f"{results['heldout']['queries_skipped']['test']} test.",
         "",
         *_sparsity_note(results),
-        *_version_lines(version),
+        *_version_lines(version, env),
     ]
     for metric, title in METRICS.items():
         lines += [
@@ -278,6 +321,7 @@ def run(
     out_dir = paths.confined(out_dir, EvaluationError)
     names = list(dict.fromkeys(ranker_names))
     version = catalog_version(manifest_path, catalog)
+    env = environment(names)
     results: dict = {}
     extra: list[str] = []
     if benchmark != "queries":
@@ -290,16 +334,17 @@ def run(
         extra = render_profiles_section(section)
     if benchmark == "profiles":
         heading = [f"# Offline evaluation, {report_date.isoformat()}", ""]
-        text = "\n".join([*heading, *_version_lines(version), *extra])
+        text = "\n".join([*heading, *_version_lines(version, env), *extra])
     else:
         queries_path = paths.confined(queries_path, EvaluationError)
         queries = load_queries(queries_path, catalog)
         results.update(evaluate(catalog, queries, names))
         results["queries_sha256"] = _sha256(queries_path)
         text = render_report(
-            results, version, report_date, _relative(queries_path), extra
+            results, version, report_date, _relative(queries_path), extra, env
         )
     results["catalog"] = version
+    results["environment"] = env
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = f"offline-{report_date.isoformat()}"
     json_path = out_dir / f"{stem}.json"
