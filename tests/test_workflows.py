@@ -217,6 +217,14 @@ def _step(workflow: str, name: str) -> str:
     raise AssertionError(f"no step named {name!r}")
 
 
+def _step_with_id(workflow: str, step_id: str) -> str:
+    """The body of the step whose `id:` is `step_id`, up to the next step."""
+    for step in re.split(r"^      - ", workflow, flags=re.M)[1:]:
+        if re.search(rf"^        id: {re.escape(step_id)}\n", step, re.M):
+            return step
+    raise AssertionError(f"no step with id {step_id!r}")
+
+
 def _script(step: str) -> str:
     """The shell text of a step's `run: |` block."""
     block = step.split("        run: |\n", 1)[1]
@@ -256,7 +264,13 @@ def _bash() -> str:
     return found
 
 
-def _scope(tmp_path: Path, changed: str, base: str | None = None, **env: str):
+def _scope(
+    tmp_path: Path,
+    changed: str,
+    base: str | None = None,
+    empty: bool = False,
+    **env: str,
+):
     """Run the eval-gate scope step on a two-commit repo; return (exit, output, log)."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -270,8 +284,10 @@ def _scope(tmp_path: Path, changed: str, base: str | None = None, **env: str):
     target.write_text("two\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "head")
+    if empty:
+        base_sha = _git(repo, "rev-parse", "HEAD")
     gate = _code(WORKFLOWS / "eval-gate.yml")
-    script = _script(_step(gate, "Decide whether the ranker path changed"))
+    script = _script(_step_with_id(gate, "scope"))
     output, summary = tmp_path / "output", tmp_path / "summary"
     output.touch()
     summary.touch()
@@ -300,21 +316,50 @@ def _scope(tmp_path: Path, changed: str, base: str | None = None, **env: str):
     return done.returncode, output.read_text(encoding="utf-8"), log
 
 
-def test_eval_gate_scope_runs_when_the_diff_touches_the_ranker_path(tmp_path):
-    code, output, log = _scope(tmp_path, "src/musicdiscovery/hybrid.py")
+# #252: the gate runs on every pull request whatever it touches, so no path
+# list can fail open. Only a push to main, which already passed as a pull
+# request, records "not applicable".
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "docs/other.md",
+        "pyproject.toml",
+        "requirements.lock",
+        "src/musicdiscovery/jsonfiles.py",
+        "src/musicdiscovery/hybrid.py",
+    ],
+)
+def test_eval_gate_scope_runs_on_every_pull_request_whatever_it_touches(
+    tmp_path, changed
+):
+    code, output, log = _scope(tmp_path, changed)
     assert (code, output) == (0, "run=true\n"), log
 
 
-def test_eval_gate_scope_skips_when_the_diff_touches_nothing_relevant(tmp_path):
-    code, output, log = _scope(tmp_path, "docs/other.md")
-    assert (code, output) == (0, "run=false\n"), log
+def test_eval_gate_scope_runs_when_the_diff_is_empty(tmp_path):
+    code, output, log = _scope(tmp_path, "docs/other.md", empty=True)
+    assert (code, output) == (0, "run=true\n"), log
 
 
 def test_eval_gate_scope_runs_when_the_diff_cannot_be_computed(tmp_path):
-    # An unavailable base object is an error, not an irrelevant pull request:
-    # the gate fails closed and evaluates.
     code, output, log = _scope(tmp_path, "docs/other.md", base="0" * 40)
     assert (code, output) == (0, "run=true\n"), log
+
+
+@pytest.mark.parametrize(
+    "event, always",
+    [("schedule", "true"), ("schedule", "false"), ("workflow_dispatch", "false")],
+)
+def test_eval_gate_scope_runs_nightly_and_on_demand(tmp_path, event, always):
+    code, output, log = _scope(tmp_path, "docs/other.md", EVENT=event, ALWAYS=always)
+    assert (code, output) == (0, "run=true\n"), log
+
+
+def test_eval_gate_scope_records_not_applicable_on_a_push_to_main(tmp_path):
+    code, output, log = _scope(tmp_path, "src/musicdiscovery/hybrid.py", EVENT="push")
+    assert (code, output) == (0, "run=false\n"), log
+    summary = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert summary.startswith("eval-gate: not applicable"), log
 
 
 def test_eval_gate_uploads_the_report_even_from_a_hidden_directory():
@@ -339,12 +384,14 @@ SETUP = "one-time setup, listed in the script's header and AGENTS.md"
 CI_ONLY = {
     ("test", "actions/checkout"): "CI checks out the commit; locally it's the tree",
     ("test", "actions/setup-python"): "the developer provides Python 3.12",
-    ("test", 'python -m pip install -e ".[dev]"'): SETUP,
+    ("test", "python -m pip install --require-hashes -r requirements-dev.lock"): SETUP,
+    ("test", "python -m pip install --no-deps -e ."): SETUP,
     ("test", "actions/upload-artifact"): "uploads coverage for SonarCloud",
     ("demo", "actions/checkout"): "CI checks out the commit; locally it's the tree",
     ("demo", "actions/setup-python"): "the developer provides Python 3.12",
     ("demo", "actions/setup-node"): "the developer provides Node",
-    ("demo", 'python -m pip install -e ".[dev]"'): SETUP,
+    ("demo", "python -m pip install --require-hashes -r requirements-dev.lock"): SETUP,
+    ("demo", "python -m pip install --no-deps -e ."): SETUP,
     ("demo", 'test "$sha" = "$GITHUB_SHA"'): (
         "GITHUB_SHA exists only in CI; the script compares with HEAD instead"
     ),
@@ -354,7 +401,8 @@ CI_ONLY = {
     ("ui", "actions/checkout"): "CI checks out the commit; locally it's the tree",
     ("ui", "actions/setup-python"): "the developer provides Python 3.12",
     ("ui", "actions/setup-node"): "the developer provides Node",
-    ("ui", 'python -m pip install -e ".[dev]"'): SETUP,
+    ("ui", "python -m pip install --require-hashes -r requirements-dev.lock"): SETUP,
+    ("ui", "python -m pip install --no-deps -e ."): SETUP,
     ("ui", "npm ci"): SETUP,
     ("ui", "npx playwright install --with-deps chromium webkit"): SETUP,
     ("ui", "actions/upload-artifact"): "uploads reports and traces as artifacts",
@@ -418,6 +466,54 @@ def test_ci_only_names_only_commands_ci_yml_still_runs():
     # A stale entry would let a later step of the same text pass unchecked.
     commands = {(job, c) for job in LOCAL_JOBS for _, c in _ci_commands(job)}
     assert not set(CI_ONLY) - commands, sorted(set(CI_ONLY) - commands)
+
+
+# #271: CI installs the hashed lock, then the package without its dependencies,
+# so every job runs the pinned versions. --require-hashes rejects the hashless
+# `-e .`, which is why it is a second call.
+LOCK_INSTALLS = {
+    "ci.yml": {"test", "demo", "ui"},
+    "eval-gate.yml": {"run"},
+}
+LOCK_OF = {"ci.yml": "requirements-dev.lock", "eval-gate.yml": "requirements.lock"}
+
+
+def _pip_installs(job: str) -> list[str]:
+    return re.findall(r"^\s*(?:run: )?(python -m pip install .*)$", job, re.M)
+
+
+@pytest.mark.parametrize("workflow", sorted(LOCK_INSTALLS))
+def test_every_job_installs_the_hashed_lock_then_the_package_alone(workflow):
+    lock = LOCK_OF[workflow]
+    jobs = _jobs(_code(WORKFLOWS / workflow))
+    installing = {name for name, job in jobs.items() if _pip_installs(job)}
+    assert installing == LOCK_INSTALLS[workflow]
+    for name in sorted(installing):
+        job = jobs[name]
+        assert _pip_installs(job) == [
+            f"python -m pip install --require-hashes -r {lock}",
+            "python -m pip install --no-deps -e .",
+        ], name
+        # The pip cache follows the file that decides what is installed.
+        assert f"cache-dependency-path: {lock}\n" in job, name
+
+
+def test_no_workflow_installs_from_the_dependency_ranges():
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for line in _pip_installs(_code(path)):
+            assert "--require-hashes" in line or "--no-deps" in line, (path.name, line)
+
+
+def test_linux_test_leg_fails_when_a_lock_is_out_of_date():
+    # It needs PyPI, so it can't be a pytest under pytest-socket. One leg is
+    # enough: both legs install the same universal lock.
+    step = _step(_code(WORKFLOWS / "ci.yml"), "Check the locks match pyproject.toml")
+    assert "        if: runner.os == 'Linux'\n" in step
+    assert "        run: bash scripts/lock.sh --check\n" in step
+    assert (
+        "Check the locks match pyproject.toml"
+        in _jobs(_code(WORKFLOWS / "ci.yml"))["test"]
+    )
 
 
 def _stamp_repo(repo: Path, tracked_change: bool, untracked: str | None) -> str:
