@@ -276,7 +276,23 @@ download it and send it on. It is never uploaded. Summarise a downloaded log wit
 musicdiscovery feedback-report music-discovery-feedback.jsonl
 ```
 
-As with the other commands' paths, the log must be inside the working directory.
+The log must be inside the working directory. So must these other paths that a
+command takes by a name you give:
+
+- `evaluate`'s `--out-dir`, and its `--queries` and `--profiles` files, which it
+  reads or, with `--generate-queries` and `--generate-profiles`, writes;
+- the output directory of `analyze-study` and the `out_dir` of `export-demo`;
+- `embed-audio`'s `--archive` and `--vectors`, and the vector cache that
+  `recommend --vectors` reads;
+- `tuning`'s `--queries` and `profile_training`'s `--profiles`, which they read;
+- the vector cache that `scripts/profile_catalog.py --vectors` reads;
+- the baseline, the report it names and the run file of the
+  [evaluation gate](#the-evaluation-gate) (see "What it reads").
+
+Any other path that a command takes by a name you give is not confined, and may
+be anywhere. That includes the `analyze-study` ratings directory and `--data-dir`
+(for every command that takes one, and where `ingest` writes the catalog).
+
 Each line is checked against `src/musicdiscovery/feedback-log.schema.json`. A
 line that is not JSON, does not match the schema, or names a rated track that is
 not at its rank in the shown list is reported on stderr with its line number and
