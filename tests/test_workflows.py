@@ -172,7 +172,7 @@ def test_review_caller_runs_review_v3_only_from_main_on_trusted_triggers():
 
 def test_eval_gate_always_reports_and_gate_requires_it():
     # The job runs on every pull request, so gate can require it; the called
-    # workflow decides inside whether the diff makes it "not applicable".
+    # workflow records "not applicable" only on a push to main (#252).
     ci = _code(WORKFLOWS / "ci.yml")
     job = _jobs(ci)["eval-gate"]
     assert "    uses: ./.github/workflows/eval-gate.yml\n" in job
@@ -197,7 +197,11 @@ def test_eval_gate_workflow_verifies_caches_and_compares_the_archive():
         assert f"--ranker {ranker}" in gate
     assert "python -m musicdiscovery.eval_gate reports/baseline.json" in gate
     assert "name: eval-run" in gate
+    # Only a push to main records "not applicable"; no diff or path list
+    # decides whether a pull request is gated (#252).
     assert "not applicable" in gate
+    assert "git diff" not in gate
+    assert "fetch-depth" not in gate
 
 
 def test_eval_gate_runs_nightly_on_main_through_the_same_workflow():

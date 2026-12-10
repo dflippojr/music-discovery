@@ -23,8 +23,10 @@ only. The `audio` extra is not locked. `pyproject.toml` keeps its ranges and is
 the only input: after you change a dependency there, regenerate both locks with
 `bash scripts/lock.sh` (it needs the `dev` extra, which installs `uv`) and
 commit them. `bash scripts/lock.sh --check` recompiles from PyPI and fails when
-a lock is out of date or holds anything but hashed `name==version` pins.
-`tests/test_locks.py` checks the lock format offline.
+a lock is out of date or holds anything but hashed `name==version` pins; the
+Linux leg of the `test` job runs it. `tests/test_locks.py` checks the lock
+format offline. Every CI job installs from a lock this way: `test`, `demo` and
+`ui` from `requirements-dev.lock`, `eval-gate` from `requirements.lock`.
 
 Before committing, run:
 
@@ -112,8 +114,8 @@ line that replays it.
 The `eval-gate` job in `ci.yml` is separate from pytest: it downloads the FMA
 metadata, evaluates the rankers on the real catalog and fails when `hybrid` or
 `profile` drops below the baseline in `reports/baseline.json`. It runs on
-ranker-path pull requests and nightly. `docs/evaluation.md` ("The evaluation
-gate") explains how to raise the baseline, which needs `gate-change-approved`.
+every pull request, whatever the diff touches, and nightly.
+`docs/evaluation.md` ("The evaluation gate") explains how to raise the baseline, which needs `gate-change-approved`.
 
 Use `ruff format .` to format code. The package uses the `src/` layout;
 tests require an installed package. CI runs these checks on Python 3.12. The

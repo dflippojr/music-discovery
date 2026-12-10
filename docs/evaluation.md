@@ -80,12 +80,14 @@ It is a CI job and not a pytest test because it downloads data, which tests
 must not do. Its logic is unit-tested on synthetic numbers in
 `tests/test_eval_gate.py`.
 
-- **When it runs.** On every pull request, where it records "not applicable"
-  within seconds unless the diff touches `src/musicdiscovery/rank*`, `hybrid*`,
-  `profile*`, `rankers.py`, `evaluation/`, `eval_gate.py`, `ingest.py`, `catalog.py`,
-  `preference.py`, `eval/`, `reports/baseline.json` or the gate's workflows. A
-  pull request that changes any of those runs the full evaluation. It also runs
-  nightly on `main` (`eval-nightly.yml`) and on demand (`workflow_dispatch`).
+- **When it runs.** On every pull request, whatever the diff touches (#252),
+  so no list of ranker paths can leave a module or a dependency outside the
+  gate. It runs beside `test`, `demo` and `ui`, so on an archive cache hit it
+  adds no wall-clock time. It also runs nightly on `main` (`eval-nightly.yml`)
+  and on demand (`workflow_dispatch`). Only a push to `main`, which already
+  passed the gate as a pull request, records "not applicable". It installs the
+  pinned runtime versions from `requirements.lock`, so two runs with no lock
+  change evaluate with the same libraries.
 - **The archive.** `fma_metadata.zip` (342 MiB, CC BY 4.0, see `docs/catalog.md`)
   is restored from the Actions cache under the key `fma-metadata-<SHA1>`, or
   downloaded on a miss. `ingest` checks the SHA1 from `docs/catalog.md` either

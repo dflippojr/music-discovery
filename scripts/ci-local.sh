@@ -3,8 +3,10 @@
 # demo and ui jobs. Keep this file in step with ci.yml: tests/test_workflows.py
 # fails when a command of those jobs is missing here, unless its CI_ONLY says why.
 #
-# Run it from the repository root with .venv active, after the one-time setup:
-#   python -m pip install -e ".[dev]"
+# Run it from the repository root with .venv active, after the one-time setup,
+# which installs the pinned versions CI installs:
+#   python -m pip install --require-hashes -r requirements-dev.lock
+#   python -m pip install --no-deps -e .
 #   npm ci
 #   npx playwright install chromium webkit
 # On Windows, run it from Git Bash.
@@ -21,6 +23,14 @@ run() {
 }
 
 job_test() {
+  # CI runs the lock check on its Linux leg only. It recompiles from PyPI, so
+  # it needs the network.
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) ;;
+    *)
+      run bash scripts/lock.sh --check
+      ;;
+  esac
   run ruff check .
   run ruff format --check .
   run pytest --cov=musicdiscovery --cov-report=term-missing --cov-report=xml:coverage.xml

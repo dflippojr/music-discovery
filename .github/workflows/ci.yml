@@ -29,9 +29,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install package and dev tools
-        run: python -m pip install -e ".[dev]"
+          cache-dependency-path: requirements-dev.lock
+      # The hashed lock, then the package alone: --require-hashes rejects the
+      # hashless `-e .`, so it is a second call (#271).
+      - name: Install package and dev tools from the lock
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
+      # Recompiles from PyPI, so it can't be a pytest under pytest-socket. One
+      # leg is enough: both install the same universal lock.
+      - name: Check the locks match pyproject.toml
+        if: runner.os == 'Linux'
+        run: bash scripts/lock.sh --check
       - name: Lint
         run: ruff check .
       - name: Check formatting
@@ -67,13 +76,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: requirements-dev.lock
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
-      - name: Install package and dev tools
-        run: python -m pip install -e ".[dev]"
+      - name: Install package and dev tools from the lock
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
       - name: Build the demo bundle from the synthetic catalog
         run: python scripts/build_demo_fixture.py .demo-fixture
       - name: Check the bundle is stamped with the commit under test
@@ -112,14 +123,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: requirements-dev.lock
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
       - name: Install synthetic fixture and UI test tools
         run: |
-          python -m pip install -e ".[dev]"
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
           npm ci
           npx playwright install --with-deps chromium webkit
       - name: Test passing UI journeys and responsive layouts
@@ -138,9 +150,10 @@ jobs:
           if-no-files-found: ignore
 
   # The ranker-quality gate (#105): the offline evaluation on the real FMA
-  # catalog, compared with reports/baseline.json. It always reports, and says
-  # "not applicable" when a pull request touches no ranker-path file. The
-  # nightly run on main is eval-nightly.yml. See docs/evaluation.md.
+  # catalog, compared with reports/baseline.json. It runs on every pull request,
+  # whatever the diff touches (#252), and records "not applicable" only on a
+  # push to main. The nightly run on main is eval-nightly.yml. See
+  # docs/evaluation.md.
   eval-gate:
     uses: ./.github/workflows/eval-gate.yml
 
