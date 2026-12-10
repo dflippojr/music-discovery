@@ -8,6 +8,24 @@ python -m venv .venv
 python -m pip install -e ".[dev]"
 ```
 
+That install takes the newest release in each range of `pyproject.toml`. To
+install the pinned versions instead, install from the hashed lock, then the
+package without its dependencies:
+
+```sh
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip install --no-deps -e .
+```
+
+`requirements.lock` pins the runtime dependencies and `requirements-dev.lock`
+pins them plus the `dev` extra, for Linux and Windows on Python 3.12, wheels
+only. The `audio` extra is not locked. `pyproject.toml` keeps its ranges and is
+the only input: after you change a dependency there, regenerate both locks with
+`bash scripts/lock.sh` (it needs the `dev` extra, which installs `uv`) and
+commit them. `bash scripts/lock.sh --check` recompiles from PyPI and fails when
+a lock is out of date or holds anything but hashed `name==version` pins.
+`tests/test_locks.py` checks the lock format offline.
+
 Before committing, run:
 
 ```sh

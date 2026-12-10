@@ -83,6 +83,15 @@ def test_the_baseline_itself_passes(baseline):
     assert failures(compare(baseline, copy.deepcopy(baseline))) == {}
 
 
+def test_a_run_with_an_environment_passes_against_a_baseline_without_one(baseline):
+    """#253: `environment` is recorded, never compared, so old baselines still gate."""
+    assert "environment" not in baseline
+    run = copy.deepcopy(baseline)
+    run["environment"] = {"python": "3.12.0", "platform": "Linux", "numpy": "2.0"}
+    assert failures(compare(baseline, run)) == {}
+    assert failures(compare(run, baseline)) == {}
+
+
 def test_a_drop_below_the_baseline_lower_bound_fails(baseline):
     run = run_with(baseline, hybrid__genre_ndcg=0.90)
     assert failures(compare(baseline, run)) == {

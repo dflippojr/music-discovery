@@ -29,6 +29,19 @@ def recommend(data_dir, capsys, name, *extra):
     return json.loads(capsys.readouterr().out)
 
 
+def test_recommend_reads_a_data_dir_outside_the_working_directory(
+    tmp_path, capsys, monkeypatch
+):
+    # --data-dir is not confined (docs/evaluation.md): it may be anywhere.
+    data = tmp_path / "data"
+    (data / "catalog").mkdir(parents=True)
+    make_frame().to_parquet(data / "catalog" / "catalog.parquet", index=False)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert len(recommend(data, capsys, "baseline")) == 5
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_recommend_every_ranker(data_dir, capsys, name):
     assert name in RANKERS

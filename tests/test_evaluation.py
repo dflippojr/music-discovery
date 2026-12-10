@@ -2,7 +2,9 @@
 
 import io
 import json
+import platform
 from datetime import date
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +39,7 @@ from musicdiscovery.evaluation import (
     write_profiles,
     write_queries,
 )
-from musicdiscovery.evaluation.report import _relative
+from musicdiscovery.evaluation.report import _relative, environment
 from musicdiscovery.preference import Preference, PreferenceError
 from musicdiscovery.profiles import (
     INTERACTIONS_PER_PROFILE,
@@ -287,6 +289,55 @@ def test_same_inputs_give_identical_numbers(tmp_path, catalog, queries):
     b = run(catalog, path, names, tmp_path / "b", day)
     assert a[1].read_text() == b[1].read_text()
     assert a[0].read_text() == b[0].read_text()
+
+
+def test_report_records_the_environment(tmp_path, catalog, queries):
+    """#253: a report says which Python, platform and libraries produced it."""
+    path = tmp_path / "queries.json"
+    write_queries(path, queries, catalog)
+    md, js = run(catalog, path, ["baseline", "random"], tmp_path, date(2026, 10, 5))
+    env = json.loads(js.read_text())["environment"]
+    assert env == {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "numpy": metadata.version("numpy"),
+        "pandas": metadata.version("pandas"),
+        "pyarrow": metadata.version("pyarrow"),
+        "jsonschema": metadata.version("jsonschema"),
+    }
+    text = md.read_text()
+    line = (
+        f"- Environment: Python {env['python']} on {env['platform']}; "
+        f"numpy {env['numpy']}, pandas {env['pandas']}, "
+        f"pyarrow {env['pyarrow']}, jsonschema {env['jsonschema']}"
+    )
+    version_section = text.split("## Catalog version", 1)[1].split("\n## ", 1)[0]
+    assert line in version_section.splitlines()
+
+
+def test_environment_adds_the_audio_libraries_only_for_audio_embedding(monkeypatch):
+    assert "torch" not in environment(["baseline", "hybrid"])
+    real = metadata.version
+
+    def version(name):
+        if name == "torch":
+            raise metadata.PackageNotFoundError(name)
+        return "9.9" if name == "sentence-transformers" else real(name)
+
+    monkeypatch.setattr(metadata, "version", version)
+    env = environment(["baseline", "audio-embedding"])
+    assert env["sentence-transformers"] == "9.9"
+    assert env["torch"] is None
+
+
+def test_report_says_a_missing_library_is_not_installed():
+    from musicdiscovery.evaluation.report import _version_lines
+
+    env = {"python": "3.12.0", "platform": "Linux", "numpy": "2.0", "torch": None}
+    lines = _version_lines({"dataset": "d", "tracks": 1}, env)
+    assert (
+        "- Environment: Python 3.12.0 on Linux; numpy 2.0, torch not installed" in lines
+    )
 
 
 def test_report_has_tables_limits_and_version(tmp_path, catalog, queries):
@@ -928,6 +979,8 @@ def test_cli_profile_benchmark_end_to_end(tmp_path, data_dir, capsys):
     assert section["profiles_path"] == "p.json"
     assert len(section["profiles_sha256"]) == 64
     assert "queries" not in numbers
+    assert "- Environment: Python " in text
+    assert numbers["environment"]["numpy"] == metadata.version("numpy")
     assert set(section["rankers"]) == {"baseline", "random", "hybrid", "profile"}
     assert section["rankers"]["profile"]["test"]["mrr"]["lo"] is not None
 
