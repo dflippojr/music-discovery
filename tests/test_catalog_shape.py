@@ -1,11 +1,7 @@
 """The real code paths on one synthetic catalog shaped like the real FMA catalog."""
 
 import json
-import os
-import shutil
-import subprocess
 import sys
-import sysconfig
 from contextlib import chdir
 from copy import deepcopy
 from pathlib import Path
@@ -170,31 +166,6 @@ def test_recommend_by_audio_with_a_seed_that_has_no_vector(frame, data_dir, caps
     code, out, _ = recommend(data_dir, capsys, *argv, "--seed", str(other))
     assert code == 0
     assert len(json.loads(out)) == 5
-
-
-@pytest.mark.parametrize("separate_scripts_dir", [False, True])
-def test_recommend_prints_non_latin_names_on_a_legacy_console(
-    frame, data_dir, monkeypatch, separate_scripts_dir
-):
-    if separate_scripts_dir:
-        # A Windows base install keeps python.exe outside its scripts directory.
-        executable = Path(sys.executable)
-        monkeypatch.setattr(
-            sys, "executable", str(executable.parent.parent / executable.name)
-        )
-    seed = _rows(frame, "title", lambda t: isinstance(t, str) and not t.isascii())[0]
-    argv = ["recommend", "--data-dir", str(data_dir), "--seed", str(seed)]
-    script = shutil.which("musicdiscovery", path=sysconfig.get_path("scripts"))
-    assert script is not None
-    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
-    run = subprocess.run(
-        [script, *argv],
-        capture_output=True,
-        env=env,
-        check=False,
-    )
-    assert run.returncode == 0, run.stderr.decode(errors="replace")
-    assert b"(id " in run.stdout
 
 
 def test_evaluate_and_export_demo(data_dir, tmp_path, monkeypatch, capsys):

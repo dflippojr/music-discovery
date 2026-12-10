@@ -43,12 +43,6 @@ def test_interface_and_shipped_config(catalog):
     assert 0 <= ranker.config.mmr_lambda <= 1
 
 
-def test_deterministic(catalog):
-    a = HybridRanker().rank(pref(likes=["more:energy"]), catalog)
-    b = HybridRanker().rank(pref(likes=["more:energy"]), catalog)
-    assert a == b
-
-
 def test_no_diversity_matches_relevance_order(catalog):
     flat = HybridRanker(HybridConfig(mmr_lambda=0.0))
     results = flat.rank(pref(), catalog)

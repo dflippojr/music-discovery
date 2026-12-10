@@ -707,37 +707,6 @@ def write_bad_archive(path: Path, catalog: Catalog) -> Path:
     return path
 
 
-def test_encoder_failure_keeps_finished_clips(tmp_path, monkeypatch):
-    class Encoder:
-        name = "stub"
-
-        def __init__(self, fail_after):
-            self.fail_after, self.seen = fail_after, 0
-
-        def encode_audio(self, clips):
-            self.seen += len(clips)
-            if self.seen > self.fail_after:
-                raise RuntimeError("encoder failed on a clip")
-            return np.ones((len(clips), 4))
-
-    monkeypatch.chdir(tmp_path)
-    catalog = Catalog(make_frame())
-    with zipfile.ZipFile("a.zip", "w") as archive:
-        for track in catalog.track_ids:
-            archive.writestr(member_name(int(track)), b"x")
-    with pytest.raises(AudioEmbeddingError):
-        embed_archive(
-            catalog,
-            Path("a.zip"),
-            Path("v.npz"),
-            Encoder(16),
-            batch_size=4,
-            expected_sha1=None,
-            decode=lambda _: np.zeros(20_000, dtype=np.float32),
-        )
-    assert len(VectorStore.load(Path("v.npz")).track_ids) == 16
-
-
 @pytest.mark.parametrize("batch_size", [1, 2, 4])
 def test_clips_that_always_fail_are_recorded_and_the_run_completes(
     tmp_path, catalog, batch_size

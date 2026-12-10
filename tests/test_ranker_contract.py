@@ -249,7 +249,9 @@ def test_ranker_contract(name, case):
             assert any(is_true(t, catalog, row) for t in cited), (r.track_id, text)
 
 
-@pytest.mark.parametrize("name", list(RANKERS))
+# Only these two rankers can lack signal: has_signal() is always true for
+# hybrid, profile, profile-diverse and popular, and random is left out by design.
+@pytest.mark.parametrize("name", ["baseline", "audio-embedding"])
 @given(case=cases(no_signal=True))
 def test_abstains_without_signal(name, case):
     """Constant features, no seed vector and no qualities: #86's shape."""

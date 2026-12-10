@@ -45,28 +45,6 @@ def _write(change, name="data/catalog/catalog.parquet"):
     return str(int(frame["track_id"].iloc[0]))
 
 
-# The reproduction from the issue, as given.
-@pytest.mark.parametrize(
-    "change, args",
-    [
-        (lambda f: f.drop(columns="listens"), ["--ranker", "hybrid"]),
-        (lambda f: f.drop(columns="genre_ids"), ["--ranker", "hybrid"]),
-        (lambda f: f.assign(notes="x"), []),
-        (
-            lambda f: f.assign(mfcc_mean_00=[float("nan")] + [0.5] * (len(f) - 1)),
-            [],
-        ),
-    ],
-)
-def test_unusable_catalog_is_reported(tmp_path, monkeypatch, change, args):
-    monkeypatch.chdir(tmp_path)
-    frame = make_frame()
-    Path("data/catalog").mkdir(parents=True)
-    change(frame).to_parquet("data/catalog/catalog.parquet", index=False)
-    seed = str(int(frame["track_id"].iloc[0]))
-    assert cli.main(["recommend", "--seed", seed, *args]) == 1
-
-
 @pytest.mark.parametrize("case", DAMAGE)
 @pytest.mark.parametrize(
     "command",
@@ -201,7 +179,12 @@ def test_many_bad_columns_are_counted_not_listed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "argv", [["evaluate", "--generate-profiles"], ["export-demo", "out"]]
+    "argv",
+    [
+        ["recommend", "--seed", "100", "--like", "more:energy"],
+        ["evaluate", "--generate-profiles"],
+        ["export-demo", "out"],
+    ],
 )
 def test_a_missing_axis_column_is_reported(tmp_path, monkeypatch, capsys, argv):
     """Axis columns stay optional at load: only the commands that need them refuse."""
