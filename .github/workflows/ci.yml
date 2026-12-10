@@ -31,8 +31,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.lock
       # The hashed lock, then the package alone: --require-hashes rejects the
-      # hashless `-e .`, so it is a second call (#271).
+      # hashless `-e .`, so it is a second call (#271). Bash, because pwsh on
+      # the Windows leg checks only the last line's exit code.
       - name: Install package and dev tools from the lock
+        shell: bash
         run: |
           python -m pip install --require-hashes -r requirements-dev.lock
           python -m pip install --no-deps -e .

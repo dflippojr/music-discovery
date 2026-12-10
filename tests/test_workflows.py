@@ -483,7 +483,7 @@ LOCK_OF = {"ci.yml": "requirements-dev.lock", "eval-gate.yml": "requirements.loc
 
 
 def _pip_installs(job: str) -> list[str]:
-    return re.findall(r"^\s*(?:run: )?(python -m pip install .*)$", job, re.M)
+    return re.findall(r"^\s*(?:run: )?((?:python -m )?pip3? install .*)$", job, re.M)
 
 
 @pytest.mark.parametrize("workflow", sorted(LOCK_INSTALLS))
@@ -500,6 +500,10 @@ def test_every_job_installs_the_hashed_lock_then_the_package_alone(workflow):
         ], name
         # The pip cache follows the file that decides what is installed.
         assert f"cache-dependency-path: {lock}\n" in job, name
+    # pwsh, the Windows default, ignores a failed first line of a run block.
+    if workflow == "ci.yml":
+        step = _step(jobs["test"], "Install package and dev tools from the lock")
+        assert "        shell: bash\n" in step
 
 
 def test_no_workflow_installs_from_the_dependency_ranges():
