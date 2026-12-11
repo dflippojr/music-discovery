@@ -5,8 +5,10 @@ name: Evaluation gate
 # real FMA small catalog and compares the hybrid and profile rankers with the
 # committed baseline (reports/baseline.json). It is a CI job and not a pytest
 # test because it downloads the catalog metadata, which AGENTS.md forbids in
-# tests. The job always finishes, so the gate job can require it: when a pull
-# request touches no ranker-path file it records "not applicable".
+# tests. It runs on every pull request, whatever the diff touches (#252), so no
+# path list can leave a ranker dependency outside the gate. The job always
+# finishes, so the gate job can require it: on a push to main, which already
+# passed as a pull request, it records "not applicable".
 on:
   workflow_call:
     inputs:
@@ -31,32 +33,21 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Full history, so the diff against the pull request's base resolves.
-          fetch-depth: 0
 
-      - name: Decide whether the ranker path changed
+      - name: Decide whether the evaluation runs
         id: scope
         env:
           ALWAYS: ${{ inputs.always }}
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Ranker code (rank*, hybrid*, profile*), the evaluation and ingest
-          # code, the stored queries and profiles, the baseline and the files
-          # that define this gate.
-          paths='^(src/musicdiscovery/(rank|hybrid|profile|evaluation|eval_gate|ingest|catalog|preference)|eval/|reports/baseline\.json|\.github/workflows/(ci|eval-gate|eval-nightly)\.yml)'
+          # Every event but a push to main: pull requests whatever they touch,
+          # the nightly run and workflow_dispatch.
           if [ "$ALWAYS" = true ]; then
             run=true; why="scheduled run"
-          elif [ "$EVENT" != pull_request ]; then
-            run=false; why="not a pull request; pull requests and the nightly run are gated"
-          elif ! changed=$(git diff --name-only "$BASE_SHA" HEAD); then
-            # Fail closed: a diff that cannot be computed is not an irrelevant one.
-            run=true; why="the changed paths could not be computed"
-          elif grep -Eq "$paths" <<< "$changed"; then
-            run=true; why="the pull request touches the ranker path"
+          elif [ "$EVENT" = push ]; then
+            run=false; why="a push to main, which already passed the gate as a pull request"
           else
-            run=false; why="the pull request touches no ranker-path file"
+            run=true; why="$EVENT"
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ "$run" = false ]; then
@@ -71,11 +62,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: requirements.lock
 
-      - name: Install the package
+      # The hashed runtime lock, then the package alone (#271).
+      - name: Install the package from the lock
         if: steps.scope.outputs.run == 'true'
-        run: python -m pip install -e .
+        run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install --no-deps -e .
 
       # Keyed by the archive's SHA1, so a new archive is a new key. The file
       # is saved only after ingest has verified it, and is never committed.

@@ -1,8 +1,8 @@
 name: Evaluation gate, nightly
 
 # Runs the ranker-quality gate (eval-gate.yml) on main every night, so a change
-# that slips past the path filter, or a catalog or dependency change, still
-# shows up. Scheduled runs use the default branch.
+# outside the repository, such as the catalog archive or the runner image,
+# still shows up between pull requests. Scheduled runs use the default branch.
 on:
   schedule:
     - cron: "17 3 * * *"
