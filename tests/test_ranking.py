@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import sysconfig
 from functools import partial
 from pathlib import Path
 
@@ -226,29 +228,37 @@ def test_cli_missing_catalog(tmp_path, capsys):
     assert "ingest" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("title", ["東京", "Ångström"])
-def test_cli_survives_cp1252_console(tmp_path, title):
+# None of these titles encodes in cp1252, so every result line needs #28's fix.
+NON_CP1252_TITLES = ("東京", "ظبةظر", "🌙")
+
+
+@pytest.mark.parametrize("separate_scripts_dir", [False, True])
+def test_cli_survives_cp1252_console(tmp_path, monkeypatch, separate_scripts_dir):
+    if separate_scripts_dir:
+        # A Windows base install keeps python.exe outside its scripts directory.
+        executable = Path(sys.executable)
+        monkeypatch.setattr(
+            sys, "executable", str(executable.parent.parent / executable.name)
+        )
     frame = make_frame()
-    frame["title"] = title
+    frame["title"] = [
+        NON_CP1252_TITLES[i % len(NON_CP1252_TITLES)] for i in range(len(frame))
+    ]
     out = tmp_path / "catalog"
     out.mkdir()
     frame.to_parquet(out / "catalog.parquet", index=False)
+    script = shutil.which("musicdiscovery", path=sysconfig.get_path("scripts"))
+    assert script is not None
     env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
     env.pop("PYTHONUTF8", None)
     result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from musicdiscovery.cli import main; sys.exit(main())",
-            "recommend",
-        ]
-        + ["--data-dir", str(tmp_path), "--seed", "100", "-k", "3"],
+        [script, "recommend", "--data-dir", str(tmp_path), "--seed", "100", "-k", "3"],
         env=env,
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr.decode()
-    assert result.stdout
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert b"(id " in result.stdout
 
 
 def test_top_k_breaks_ties_to_the_lower_track_id_whatever_the_row_order():

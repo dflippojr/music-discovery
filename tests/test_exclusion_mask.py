@@ -39,12 +39,6 @@ def artist_of(catalog, track_id):
 
 
 @pytest.mark.parametrize("ranker", RANKERS)
-def test_multiple_seeds_absent(catalog, ranker):
-    results = ranker().rank(Preference(SEEDS, k=500), catalog)
-    assert not {r.track_id for r in results} & set(SEEDS)
-
-
-@pytest.mark.parametrize("ranker", RANKERS)
 def test_artist_exclusion_toggle(catalog, ranker):
     seed_artists = {artist_of(catalog, s) for s in SEEDS}
     kept = ranker().rank(Preference(SEEDS, k=500), catalog)

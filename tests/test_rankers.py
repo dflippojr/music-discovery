@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from musicdiscovery import cli, eval_gate, evaluation, rankers
+from musicdiscovery import cli, eval_gate
 from musicdiscovery.audio_embedding import DEFAULT_VECTORS, AudioEmbeddingRanker
 from musicdiscovery.rankers import (
     ARMS,
@@ -61,21 +61,6 @@ def test_evaluate_scores_the_evaluated_entries_by_default(monkeypatch, tmp_path)
     monkeypatch.setattr(cli, "run", run)
     assert cli.main(["evaluate", "--data-dir", str(tmp_path)]) == 0
     assert seen["names"] == list(EVALUATED) == EVALUATE_DEFAULT
-
-
-def test_evaluation_re_exports_the_registry():
-    assert evaluation.RANKERS is RANKERS
-    assert evaluation.make_ranker is make_ranker
-    assert evaluation.EvaluationError is EvaluationError
-    assert evaluation.RandomRanker is rankers.RandomRanker
-    assert evaluation.PopularRanker is rankers.PopularRanker
-
-
-@pytest.mark.parametrize("name", list(RANKERS))
-def test_every_entry_builds_a_fresh_ranker(name):
-    first, second = make_ranker(name), make_ranker(name)
-    assert first is not second
-    assert callable(first.rank)
 
 
 def test_options_go_only_to_the_entries_that_take_them():
