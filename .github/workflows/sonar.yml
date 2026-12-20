@@ -78,7 +78,7 @@ jobs:
 
       - name: Scan with SonarCloud
         if: env.HAS_SONARCLOUD_TOKEN == 'true'
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           SONAR_TOKEN: ${{ secrets.SONARCLOUD_TOKEN }}
         with:
