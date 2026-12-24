@@ -156,25 +156,40 @@ class Demo {
     return ignored;
   }
 
+  /** The settings on screen as a preference, or null when no seed is picked. */
+  preference() {
+    if (this.seed.row < 0) return null;
+    const preference = buildPreference(this.data, this.seed.row, this.picker.qualities);
+    preference.excludeSeedArtist = this.excludeSeedArtist.checked;
+    return preference;
+  }
+
+  /** The fragment that restores the state behind `preference`; empty when there is none. */
+  fragment(preference) {
+    if (!preference) return "";
+    const params = new URLSearchParams({ seed: String(preference.seeds[0]) });
+    for (const like of preference.likes) params.append("like", like);
+    for (const dislike of preference.dislikes) params.append("dislike", dislike);
+    params.append("ranker", this.ranker);
+    if (preference.excludeSeedArtist) params.append("exclude", "1");
+    return `#${params}`;
+  }
+
   /** Replace the fragment with the state behind `preference`, or clear it when there is none. */
   writeLink(preference) {
     if (!this.linkable || (!preference && !this.linked)) return;
-    let hash = "";
-    if (preference) {
-      const params = new URLSearchParams({ seed: String(preference.seeds[0]) });
-      for (const like of preference.likes) params.append("like", like);
-      for (const dislike of preference.dislikes) params.append("dislike", dislike);
-      params.append("ranker", this.ranker);
-      if (preference.excludeSeedArtist) params.append("exclude", "1");
-      hash = `#${params}`;
-    }
+    const hash = this.fragment(preference);
     this.linked = Boolean(preference);
     // replaceState, not pushState: Back still leaves the page rather than stepping through settings.
     history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
   }
 
+  /**
+   * Copy a link to the results on screen. It is built from the demo's state: after an in-page
+   * anchor the results stay, but the address no longer describes them.
+   */
   async copyLink() {
-    const href = location.href;
+    const href = `${location.href.split("#")[0]}${this.fragment(this.preference())}`;
     this.linkField.value = href;
     try {
       await navigator.clipboard.writeText(href);
@@ -302,14 +317,13 @@ class Demo {
   render() {
     this.linkBox.hidden = true;
     this.copyButton.disabled = this.seed.row < 0;
-    if (this.seed.row < 0) {
+    const preference = this.preference();
+    if (!preference) {
       this.results.replaceChildren();
       this.status.textContent = "Pick a seed track to see recommendations.";
       this.writeLink(null);
       return;
     }
-    const preference = buildPreference(this.data, this.seed.row, this.picker.qualities);
-    preference.excludeSeedArtist = this.excludeSeedArtist.checked;
     this.writeLink(preference);
     const picks = this.rankers.rank(this.ranker, preference, 10);
     const context = ratingContext(this.ranker, preference);

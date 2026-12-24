@@ -9,7 +9,8 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 
 export async function startStaticServer(bundle) {
   const server = createServer((req, res) => {
-    const name = req.url === "/" ? "index.html" : normalize(decodeURIComponent(req.url.slice(1))).replace(/^(\.\.[/\\])+/, "");
+    const path = req.url.split("?")[0]; // like any static host, a query names no other file
+    const name = path === "/" ? "index.html" : normalize(decodeURIComponent(path.slice(1))).replace(/^(\.\.[/\\])+/, "");
     if (name === "stalled-body.json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.write("{"); // Headers arrive, but the synthetic JSON body never ends.
