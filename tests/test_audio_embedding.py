@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import sys
 import types
 import wave
@@ -345,6 +346,49 @@ def test_vector_store_rejects_a_plain_npy_and_a_non_object_meta(tmp_path):
     )
     with pytest.raises(AudioEmbeddingError, match="meta"):
         VectorStore.load(bad_meta)
+
+
+@pytest.mark.parametrize(("field", "value"), [(6, 0x80), (8, 0x01), (10, 0x63)])
+def test_damaged_vector_cache_is_one_error(field, value):
+    path = Path("v.npz")
+    VectorStore(np.array([1, 2]), np.eye(2), {"model": "m"}).save(path)
+    raw = bytearray(path.read_bytes())
+    raw[raw.index(b"PK\x01\x02") + field] = value  # one byte of the zip directory
+    path.write_bytes(raw)
+    with pytest.raises(AudioEmbeddingError, match="cannot read audio vectors at"):
+        VectorStore.load(path)
+
+
+def test_one_damaged_byte_in_the_zip_headers_never_escapes_as_another_error():
+    """Any byte of the zip structure, any bit mask: loads, or the documented error."""
+    path = Path("v.npz")
+    VectorStore(np.array([1, 2]), np.eye(2), {"model": "m"}).save(path)
+    raw = path.read_bytes()
+    headers = [
+        m.start() + i for m in re.finditer(b"PK\x03\x04", raw) for i in range(48)
+    ]
+    refused = 0
+    for offset in [*headers, *range(raw.index(b"PK\x01\x02"), len(raw))]:
+        for mask in (0x01, 0x80, 0xFF):
+            damaged = bytearray(raw)
+            damaged[offset] ^= mask
+            path.write_bytes(damaged)
+            try:
+                VectorStore.load(path)
+            except AudioEmbeddingError:
+                refused += 1
+    assert refused
+
+
+def test_recommend_reports_a_damaged_vector_cache_in_one_line(catalog, capsys):
+    write_catalog(catalog)
+    store_for(catalog).save(DEFAULT_VECTORS)
+    raw = bytearray(DEFAULT_VECTORS.read_bytes())
+    raw[raw.index(b"PK\x01\x02") + 10] = 0x63  # an unknown compression method
+    DEFAULT_VECTORS.write_bytes(raw)
+    assert main(["recommend", "--seed", "100", "--ranker", "audio-embedding"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("recommend: cannot read audio vectors at ")
 
 
 # --- the encoder --------------------------------------------------------------

@@ -202,7 +202,14 @@ class VectorStore:
                 return cls(
                     data["track_ids"], data["vectors"], json.loads(str(data["meta"]))
                 )
-        except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        except (
+            OSError,
+            EOFError,
+            ValueError,
+            KeyError,
+            RuntimeError,  # zipfile, for a damaged directory: NotImplementedError too
+            zipfile.BadZipFile,
+        ) as error:
             raise AudioEmbeddingError(
                 f"cannot read audio vectors at {path}: {error}"
             ) from error
