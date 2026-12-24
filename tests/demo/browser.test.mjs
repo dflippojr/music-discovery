@@ -900,6 +900,55 @@ describe("links to results", () => {
     await close(page, context);
   });
 
+  // The page around the demo owns the address too, so it can stop describing the results.
+  for (const [how, moveAddress, hash] of [
+    ["an in-page anchor", () => { location.hash = "#music-discovery-demo"; }, "#music-discovery-demo"],
+    ["the host page rewriting the address", () => history.replaceState(null, "", location.pathname), ""],
+    ["the host page adding a query", () => history.pushState(null, "", "?theme=dark#top"), "#top"],
+  ]) {
+    test(`Copy link still opens the results on screen after ${how}`, async () => {
+      const { context, page, problems } = await open({ permissions: ["clipboard-read", "clipboard-write"] }, { path: `#${LINK.replace("{seed}", linkSeed())}` });
+      await page.locator(".md-result").first().waitFor();
+      const state = async (tab) => [
+        await tab.getByRole("combobox").inputValue(),
+        await folkChip(tab).getAttribute("data-state"),
+        await tab.getByRole("button", { name: /^More energetic/ }).getAttribute("data-state"),
+        await tab.getByRole("radio", { name: /Baseline/ }).isChecked(),
+        await tab.getByRole("checkbox", { name: "Exclude the seed artist" }).isChecked(),
+        await titles(tab),
+      ];
+      const before = await state(page);
+
+      await page.evaluate(moveAddress);
+      await page.waitForFunction((expected) => location.hash === expected, hash);
+      const address = await page.evaluate(() => location.href);
+      const copy = page.getByRole("button", { name: "Copy link to these results" });
+      await copy.click();
+      await page.waitForFunction(() => document.querySelector(".md-status").textContent === "Link copied.");
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(copied, `${address.split("#")[0]}#${LINK.replace("{seed}", linkSeed())}`);
+
+      // The fallback field shows the same address.
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = () => Promise.reject(new DOMException("Denied", "NotAllowedError"));
+      });
+      await copy.click();
+      const field = page.getByLabel("Link to these results");
+      await field.waitFor();
+      assert.equal(await field.inputValue(), copied);
+
+      // Copying moved neither the address nor the results, and the link opens the same ones.
+      assert.equal(await page.evaluate(() => location.href), address);
+      assert.deepEqual(await state(page), before);
+      const opened = await open({}, { path: copied.slice(base.length) });
+      await opened.page.locator(".md-result").first().waitFor();
+      assert.deepEqual(await state(opened.page), before);
+      assert.deepEqual([...problems, ...opened.problems], []);
+      await close(opened.page, opened.context);
+      await close(page, context);
+    });
+  }
+
   test("with several demos on a page none reads or writes the fragment", async () => {
     const hash = `#${LINK.replace("{seed}", linkSeed())}`;
     const context = await browser.newContext();
