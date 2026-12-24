@@ -519,3 +519,100 @@ def test_launch_owns_a_handle_its_launcher_wrote_before_readiness(
     assert f"$ npm run ui:recover\nRecovered {instance}" in cleanup
     assert "did not launch" not in cleanup
     assert not run.handle.exists()
+
+
+# --- SIGTERM (#284) -----------------------------------------------------------
+
+CHECKOUT_FILES = [
+    ".claude/skills/verify/scripts/verify.py",
+    ".claude/skills/verify/scripts/doctor.py",
+    "scripts/ui-command.mjs",
+    "scripts/ui_instance.py",
+    "scripts/csp.json",
+    "scripts/build_demo_fixture.py",
+    "tests/catalog_factory.py",
+]
+
+
+@pytest.fixture
+def own_checkout(tmp_path, monkeypatch):
+    """A copy of the skill and the launcher, so its handle is never another run's.
+
+    Whatever a run leaves behind is stopped by the PIDs it recorded.
+    """
+    tree = tmp_path / "checkout"
+    for name in CHECKOUT_FILES:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SCRIPTS.parents[3] / name, tree / name)
+    # Without a .venv in the copy, ui-command.mjs runs the `python` on PATH.
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    for name in os.environ:
+        if name.startswith(("MUSICDISCOVERY_", "FMA_")) or name in {
+            "DEMO_BUNDLE",
+            "DATABASE_URL",
+            "API_KEY",
+            "OPENAI_API_KEY",
+        }:
+            monkeypatch.delenv(name)
+    yield tree
+    owned = []
+    for state in (tmp_path / "out").glob("*/launch.json"):
+        owned += json.loads(state.read_text(encoding="utf-8"))["launcher"]
+    handle = tree / "data/ui-testing/instance.json"
+    if handle.exists():
+        saved = json.loads(handle.read_text(encoding="utf-8"))
+        owned.append({"pid": saved["pid"], "created": saved["created"]})
+    verify.stop_recorded(list(reversed(owned)), [])
+
+
+def assert_nothing_left(tree, out, port):
+    """No recorded process, listener, handle or run directory, and a FAIL summary."""
+    (evidence,) = out.iterdir()
+    state = json.loads((evidence / "launch.json").read_text(encoding="utf-8"))
+    assert state["launcher"], "the run recorded no launcher"
+    assert [o for o in state["launcher"] + state["drive"] if verify.alive(o)] == []
+    assert doctor.listening_addresses(port) == []
+    assert list((tree / "data/ui-testing").iterdir()) == []
+    summary = (evidence / "summary.md").read_text(encoding="utf-8")
+    assert "Result: **FAIL**" in summary
+    assert "| cleanup | pass |" in summary
+    assert "| signal | FAIL | stopped by SIGTERM |" in summary
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows ends a process without letting it catch the signal"
+)
+@pytest.mark.parametrize("signals", ["one", "repeated"])
+def test_sigterm_cleans_up_a_run_that_wrote_its_handle(own_checkout, tmp_path, signals):
+    """`repeated` also signals all through the cleanup, which must not abort it."""
+    out, port = tmp_path / "out", free_port()
+    handle = own_checkout / "data/ui-testing/instance.json"
+    run = subprocess.Popen(
+        [
+            sys.executable,
+            str(own_checkout / ".claude/skills/verify/scripts/verify.py"),
+            *("--port", str(port), "--out", str(out)),
+        ],
+        cwd=own_checkout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not handle.exists():
+            assert run.poll() is None, "the run ended before it wrote its handle"
+            assert time.monotonic() < deadline, "no handle within 60 seconds"
+            time.sleep(0.01)
+        run.terminate()
+        while signals == "repeated" and run.poll() is None:
+            assert time.monotonic() < deadline, "the run did not end"
+            time.sleep(0.02)
+            run.terminate()
+        code = run.wait(timeout=60)
+    finally:
+        if run.poll() is None:
+            run.kill()
+            run.wait()
+    assert_nothing_left(own_checkout, out, port)
+    assert code == 143
