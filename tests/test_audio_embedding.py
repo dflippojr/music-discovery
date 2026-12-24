@@ -1,5 +1,6 @@
 """Audio-embedding job and ranker, on synthetic clips and a fake encoder."""
 
+import argparse
 import io
 import json
 import re
@@ -148,6 +149,15 @@ def test_select_tracks_all_or_a_seeded_sorted_sample(catalog):
     assert set(sample) <= set(every)
     with pytest.raises(AudioEmbeddingError, match="at least 1"):
         select_tracks(catalog, 0, 0)
+
+
+def test_negative_sample_seed_is_one_error(catalog):
+    with pytest.raises(AudioEmbeddingError, match="seed must be at least 0, got -1"):
+        select_tracks(catalog, 5, -1)
+
+
+def test_sample_seed_zero_keeps_its_sample(catalog):
+    assert select_tracks(catalog, 5, 0) == [115, 118, 129, 136, 147]
 
 
 def test_embed_archive_records_failures_and_resumes(tmp_path, catalog):
@@ -698,6 +708,66 @@ def test_embed_audio_rejects_non_positive_batch_size_and_threads(
             if value != "two":
                 assert "must be at least 1" in err
     assert not Path("data/v.npz").exists()
+
+
+def test_embed_audio_refuses_a_negative_sample_seed_before_the_model(
+    capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        cli, "SentenceTransformerEncoder", lambda threads: pytest.fail("model loaded")
+    )
+    for value, reason in (("-1", "must be at least 0"), ("two", "not a whole number")):
+        with pytest.raises(SystemExit) as info:
+            main(["embed-audio", "--limit", "5", "--sample-seed", value])
+        assert info.value.code == 2
+        err = capsys.readouterr().err
+        assert f"argument --sample-seed: '{value}'" in err and reason in err
+
+
+def integer_options():
+    """Every subcommand option whose argparse type reads a whole number."""
+    (commands,) = (
+        action.choices
+        for action in cli.build_parser()._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    for command, parser in commands.items():
+        for action in parser._actions:
+            if action.type is not None and action.type("1") == 1:
+                yield command, action.option_strings[0]
+
+
+@pytest.mark.parametrize(("command", "option"), list(integer_options()))
+def test_no_integer_option_turns_minus_one_into_a_traceback(
+    catalog, capsys, monkeypatch, command, option
+):
+    """A new integer option is covered as soon as the parser has it."""
+    write_catalog(catalog)
+    write_archive(Path("data") / "audio.zip", catalog)
+    monkeypatch.setattr(
+        cli, "SentenceTransformerEncoder", lambda threads: FakeEncoder()
+    )
+    monkeypatch.setattr(
+        cli,
+        "embed_archive",
+        lambda *args, **kwargs: embed_archive(
+            *args, **kwargs, expected_sha1=None, decode=fake_decode
+        ),
+    )
+    argv = {
+        "recommend": ["--seed", "100"],
+        "embed-audio": ["--archive", "data/audio.zip", "--limit", "5"],
+    }[command]
+    try:
+        status = main([command, *argv, option, "-1"])
+    except SystemExit as refused:
+        status = refused.code
+    assert status in (1, 2)
+    assert (
+        capsys.readouterr()
+        .err.splitlines()[-1]
+        .startswith((f"{command}: ", f"musicdiscovery {command}: error: "))
+    )
 
 
 # --- a failure while embedding (#204) -----------------------------------------

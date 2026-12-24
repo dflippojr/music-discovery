@@ -44,15 +44,24 @@ from musicdiscovery.study import run as run_study
 MAX_REPORTED_LINES = 20
 
 
-def positive_int(text: str) -> int:
-    """Parse an argparse value that must be a whole number of at least 1."""
+def _whole_number(text: str, minimum: int) -> int:
     try:
         value = int(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"{text!r} must be at least 1")
+    if value < minimum:
+        raise argparse.ArgumentTypeError(f"{text!r} must be at least {minimum}")
     return value
+
+
+def positive_int(text: str) -> int:
+    """Parse an argparse value that must be a whole number of at least 1."""
+    return _whole_number(text, 1)
+
+
+def non_negative_int(text: str) -> int:
+    """Parse an argparse value that must be a whole number of at least 0."""
+    return _whole_number(text, 0)
 
 
 def _run_ingest(data_dir: Path) -> int:
@@ -365,7 +374,12 @@ def build_parser() -> argparse.ArgumentParser:
     embed.add_argument(
         "--limit", type=int, help="embed a seeded sample of this many tracks"
     )
-    embed.add_argument("--sample-seed", type=int, default=0)
+    embed.add_argument(
+        "--sample-seed",
+        type=non_negative_int,
+        default=0,
+        help="seed of the --limit sample, at least 0 (default: 0)",
+    )
     embed.add_argument(
         "--batch-size",
         type=positive_int,
