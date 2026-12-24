@@ -1,7 +1,9 @@
 """Audio-embedding job and ranker, on synthetic clips and a fake encoder."""
 
+import argparse
 import io
 import json
+import re
 import sys
 import types
 import wave
@@ -147,6 +149,15 @@ def test_select_tracks_all_or_a_seeded_sorted_sample(catalog):
     assert set(sample) <= set(every)
     with pytest.raises(AudioEmbeddingError, match="at least 1"):
         select_tracks(catalog, 0, 0)
+
+
+def test_negative_sample_seed_is_one_error(catalog):
+    with pytest.raises(AudioEmbeddingError, match="seed must be at least 0, got -1"):
+        select_tracks(catalog, 5, -1)
+
+
+def test_sample_seed_zero_keeps_its_sample(catalog):
+    assert select_tracks(catalog, 5, 0) == [115, 118, 129, 136, 147]
 
 
 def test_embed_archive_records_failures_and_resumes(tmp_path, catalog):
@@ -345,6 +356,49 @@ def test_vector_store_rejects_a_plain_npy_and_a_non_object_meta(tmp_path):
     )
     with pytest.raises(AudioEmbeddingError, match="meta"):
         VectorStore.load(bad_meta)
+
+
+@pytest.mark.parametrize(("field", "value"), [(6, 0x80), (8, 0x01), (10, 0x63)])
+def test_damaged_vector_cache_is_one_error(field, value):
+    path = Path("v.npz")
+    VectorStore(np.array([1, 2]), np.eye(2), {"model": "m"}).save(path)
+    raw = bytearray(path.read_bytes())
+    raw[raw.index(b"PK\x01\x02") + field] = value  # one byte of the zip directory
+    path.write_bytes(raw)
+    with pytest.raises(AudioEmbeddingError, match="cannot read audio vectors at"):
+        VectorStore.load(path)
+
+
+def test_one_damaged_byte_in_the_zip_headers_never_escapes_as_another_error():
+    """Any byte of the zip structure, any bit mask: loads, or the documented error."""
+    path = Path("v.npz")
+    VectorStore(np.array([1, 2]), np.eye(2), {"model": "m"}).save(path)
+    raw = path.read_bytes()
+    headers = [
+        m.start() + i for m in re.finditer(b"PK\x03\x04", raw) for i in range(48)
+    ]
+    refused = 0
+    for offset in [*headers, *range(raw.index(b"PK\x01\x02"), len(raw))]:
+        for mask in (0x01, 0x80, 0xFF):
+            damaged = bytearray(raw)
+            damaged[offset] ^= mask
+            path.write_bytes(damaged)
+            try:
+                VectorStore.load(path)
+            except AudioEmbeddingError:
+                refused += 1
+    assert refused
+
+
+def test_recommend_reports_a_damaged_vector_cache_in_one_line(catalog, capsys):
+    write_catalog(catalog)
+    store_for(catalog).save(DEFAULT_VECTORS)
+    raw = bytearray(DEFAULT_VECTORS.read_bytes())
+    raw[raw.index(b"PK\x01\x02") + 10] = 0x63  # an unknown compression method
+    DEFAULT_VECTORS.write_bytes(raw)
+    assert main(["recommend", "--seed", "100", "--ranker", "audio-embedding"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("recommend: cannot read audio vectors at ")
 
 
 # --- the encoder --------------------------------------------------------------
@@ -654,6 +708,66 @@ def test_embed_audio_rejects_non_positive_batch_size_and_threads(
             if value != "two":
                 assert "must be at least 1" in err
     assert not Path("data/v.npz").exists()
+
+
+def test_embed_audio_refuses_a_negative_sample_seed_before_the_model(
+    capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        cli, "SentenceTransformerEncoder", lambda threads: pytest.fail("model loaded")
+    )
+    for value, reason in (("-1", "must be at least 0"), ("two", "not a whole number")):
+        with pytest.raises(SystemExit) as info:
+            main(["embed-audio", "--limit", "5", "--sample-seed", value])
+        assert info.value.code == 2
+        err = capsys.readouterr().err
+        assert f"argument --sample-seed: '{value}'" in err and reason in err
+
+
+def integer_options():
+    """Every subcommand option whose argparse type reads a whole number."""
+    (commands,) = (
+        action.choices
+        for action in cli.build_parser()._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    for command, parser in commands.items():
+        for action in parser._actions:
+            if action.type is not None and action.type("1") == 1:
+                yield command, action.option_strings[0]
+
+
+@pytest.mark.parametrize(("command", "option"), list(integer_options()))
+def test_no_integer_option_turns_minus_one_into_a_traceback(
+    catalog, capsys, monkeypatch, command, option
+):
+    """A new integer option is covered as soon as the parser has it."""
+    write_catalog(catalog)
+    write_archive(Path("data") / "audio.zip", catalog)
+    monkeypatch.setattr(
+        cli, "SentenceTransformerEncoder", lambda threads: FakeEncoder()
+    )
+    monkeypatch.setattr(
+        cli,
+        "embed_archive",
+        lambda *args, **kwargs: embed_archive(
+            *args, **kwargs, expected_sha1=None, decode=fake_decode
+        ),
+    )
+    argv = {
+        "recommend": ["--seed", "100"],
+        "embed-audio": ["--archive", "data/audio.zip", "--limit", "5"],
+    }[command]
+    try:
+        status = main([command, *argv, option, "-1"])
+    except SystemExit as refused:
+        status = refused.code
+    assert status in (1, 2)
+    assert (
+        capsys.readouterr()
+        .err.splitlines()[-1]
+        .startswith((f"{command}: ", f"musicdiscovery {command}: error: "))
+    )
 
 
 # --- a failure while embedding (#204) -----------------------------------------

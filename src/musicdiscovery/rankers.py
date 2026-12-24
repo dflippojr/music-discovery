@@ -26,6 +26,7 @@ from musicdiscovery.ranking import (
     Ranker,
     Recommendation,
     allowed_rows,
+    display_artist,
     display_title,
     top_k,
 )
@@ -44,7 +45,7 @@ def _bare(catalog: Catalog, rows: Sequence[int]) -> list[Recommendation]:
         Recommendation(
             track_id=int(catalog.track_ids[row]),
             title=display_title(frame, row, int(catalog.track_ids[row])),
-            artist=str(frame["artist"].iloc[row]),
+            artist=display_artist(frame, row),
             score=0.0,
             terms=(),
             explanations=(),

@@ -25,7 +25,7 @@ from musicdiscovery.audio_embedding import VectorStore
 
 SHAPE_PATH = Path(__file__).parent / "fixtures" / "catalog_shape.json"
 # Fields the catalog code treats as optional; each is missing on at least one row.
-EDGE_FIELDS = ("title", "album", "genre_top", "genre_ids", "tags")
+EDGE_FIELDS = ("title", "artist", "album", "genre_top", "genre_ids", "tags")
 EXTRA_GENRE_IDS = 40  # synthetic sub-genre ids after the top-genre ids
 VECTOR_DIMENSIONS = 16
 _FIRST_ID = 2

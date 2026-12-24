@@ -67,6 +67,11 @@ def tune(
     ctx = Context(catalog)
     baseline = evaluate(catalog, queries, ["baseline"], resamples=BOOTSTRAP_RESAMPLES)
     precision = baseline["rankers"]["baseline"]["validation"]["genre_precision"]
+    if precision["mean"] is None:
+        raise EvaluationError(
+            "genre precision is undefined on the validation queries: "
+            "no seed that got results has a top genre"
+        )
     floor = precision["mean"] - (precision["hi"] - precision["lo"])
 
     rows = []

@@ -202,7 +202,14 @@ class VectorStore:
                 return cls(
                     data["track_ids"], data["vectors"], json.loads(str(data["meta"]))
                 )
-        except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        except (
+            OSError,
+            EOFError,
+            ValueError,
+            KeyError,
+            RuntimeError,  # zipfile, for a damaged directory: NotImplementedError too
+            zipfile.BadZipFile,
+        ) as error:
             raise AudioEmbeddingError(
                 f"cannot read audio vectors at {path}: {error}"
             ) from error
@@ -223,6 +230,8 @@ def select_tracks(catalog: Catalog, limit: int | None, seed: int) -> list[int]:
         return ids
     if limit < 1:
         raise AudioEmbeddingError(f"limit must be at least 1, got {limit}")
+    if seed < 0:
+        raise AudioEmbeddingError(f"sample seed must be at least 0, got {seed}")
     rng = np.random.default_rng(seed)
     return sorted(int(t) for t in rng.choice(ids, size=limit, replace=False))
 

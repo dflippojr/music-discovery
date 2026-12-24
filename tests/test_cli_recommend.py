@@ -29,6 +29,19 @@ def recommend(data_dir, capsys, name, *extra):
     return json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_unknown_artist_is_not_printed_as_nan(tmp_path, capsys, extra):
+    frame = make_frame(per_genre=100)
+    frame.loc[frame["track_id"] % 25 == 3, "artist"] = None
+    (tmp_path / "catalog").mkdir()
+    frame.to_parquet(tmp_path / "catalog" / "catalog.parquet", index=False)
+    argv = ["recommend", "--data-dir", str(tmp_path), "--seed", "100", "-k", "299"]
+    assert main([*argv, *extra]) == 0
+    out = capsys.readouterr().out
+    assert '"artist": "nan"' not in out and ". nan - " not in out
+    assert out.count("Unknown artist") == 12  # the tracks blanked above
+
+
 def test_recommend_reads_a_data_dir_outside_the_working_directory(
     tmp_path, capsys, monkeypatch
 ):

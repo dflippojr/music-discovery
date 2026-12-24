@@ -1,10 +1,10 @@
 """Laws every ranker keeps for any catalog and query, searched with Hypothesis.
 
 The catalogs are synthetic: missing or NA top genres, empty or sparse tags,
-duplicate, blank, non-Latin and emoji titles, repeated or constant feature
-rows, exact twins of a track, catalogs with and without the axis feature
-columns, and tracks with and without a clip vector. The `ci` profile
-(tests/conftest.py) is derandomized and
+missing or blank artists, duplicate, blank, non-Latin and emoji titles, repeated
+or constant feature rows, exact twins of a track, catalogs with and without the
+axis feature columns, and tracks with and without a clip vector. The `ci`
+profile (tests/conftest.py) is derandomized and
 bounded; HYPOTHESIS_PROFILE=deep searches further.
 """
 
@@ -83,7 +83,7 @@ def frames(draw, axes: bool | None = None) -> pd.DataFrame:
             {
                 "track_id": track_id,
                 "title": draw(st.sampled_from(TITLES + MISSING) | st.text(max_size=8)),
-                "artist": draw(st.sampled_from(ARTISTS)),
+                "artist": draw(st.sampled_from((*ARTISTS, None, "  "))),
                 "album": draw(st.sampled_from(("LP", "Мини-альбом", *MISSING))),
                 "genre_top": draw(st.sampled_from(GENRES + MISSING)),
                 "genre_ids": draw(st.lists(st.integers(1, 6), max_size=2)),
@@ -231,6 +231,9 @@ def test_ranker_contract(name, case):
         title = catalog.frame["title"].iat[catalog.position[r.track_id]]
         shown = f"Track {r.track_id}" if pd.isna(title) or not title.strip() else title
         assert r.title == shown
+        artist = catalog.frame["artist"].iat[catalog.position[r.track_id]]
+        unknown = pd.isna(artist) or not artist.strip()
+        assert r.artist == ("Unknown artist" if unknown else artist)
 
     # 2. Abstains instead of guessing.
     if not has_signal(name, case, catalog):

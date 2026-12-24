@@ -64,7 +64,13 @@ def load_profiles(path: Path, catalog: Catalog) -> list[Profile]:
         payload = json.loads(path.read_text(encoding="utf-8"))
         profiles = [_profile(record) for record in payload["profiles"]]
         expected = payload["catalog_tracks"]
-    except (ValueError, KeyError, TypeError, OverflowError) as error:
+    except (
+        ValueError,
+        RecursionError,
+        KeyError,
+        TypeError,
+        OverflowError,
+    ) as error:
         raise EvaluationError(f"cannot read profiles at {path}: {error!r}") from error
     if expected != len(catalog):
         raise EvaluationError(
