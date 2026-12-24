@@ -64,8 +64,9 @@ class HeldOut:
     """A seeded split of every track's tags into visible and held-out halves.
 
     Each track's split depends only on the seed and its track id, so it does not
-    change with row order. Tracks with fewer than two tags keep everything
-    visible and have no held-out tags.
+    change with row order. A tag a track lists twice counts once, so no tag is in
+    both halves. Tracks with fewer than two distinct tags keep everything visible
+    and have no held-out tags.
     """
 
     def __init__(
@@ -86,7 +87,8 @@ class HeldOut:
         for track_id, tags in zip(
             catalog.track_ids, catalog.frame["tags"], strict=True
         ):
-            ordered = sorted(tags)
+            # Distinct tags: a copy of a hidden tag must not stay visible (#285).
+            ordered = sorted(set(tags))
             if len(ordered) < MIN_TAGS_FOR_HOLDOUT:
                 self.visible.append(frozenset(ordered))
                 self.held.append(frozenset())
