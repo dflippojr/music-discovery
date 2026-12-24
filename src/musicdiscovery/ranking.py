@@ -38,12 +38,26 @@ class Recommendation:
     explanations: tuple[str, ...]
 
 
+def _shown(value, fallback: str) -> str:
+    """`value` as text, or `fallback` when it is missing or blank.
+
+    `Catalog.load` does not check the title and artist cells, so `value` can be
+    anything a parquet file holds. `pd.isna` answers a list with an array.
+    """
+    missing = pd.api.types.is_scalar(value) and pd.isna(value)
+    text = "" if missing else str(value)
+    return text if text.strip() else fallback
+
+
 def display_title(frame, row: int, track_id: int) -> str:
     """The title, or `Track <id>` as the demo shows when it is missing or blank."""
     title = frame["title"].iat[row] if "title" in frame else None
-    if title is None or pd.isna(title) or not str(title).strip():
-        return f"Track {track_id}"
-    return str(title)
+    return _shown(title, f"Track {track_id}")
+
+
+def display_artist(frame, row: int) -> str:
+    """The artist, or `Unknown artist` as the demo shows when missing or blank."""
+    return _shown(frame["artist"].iat[row], "Unknown artist")
 
 
 class Ranker(Protocol):
@@ -202,7 +216,7 @@ class BaselineRanker:
         return Recommendation(
             track_id=track_id,
             title=display_title(frame, row, track_id),
-            artist=str(frame["artist"].iat[row]),
+            artist=display_artist(frame, row),
             score=float(sum(t.value for t in parts)),
             terms=parts,
             explanations=tuple(t.text for t in explained),

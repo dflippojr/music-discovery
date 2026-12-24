@@ -271,6 +271,21 @@ def _run(frame, argv, capsys):
     return code, capsys.readouterr()
 
 
+@pytest.mark.parametrize("junk", JUNK)
+@pytest.mark.parametrize("column", ["title", "artist"])
+def test_no_displayed_cell_crashes_recommend(
+    tmp_path, monkeypatch, capsys, column, junk
+):
+    """Load does not check these two columns, so display must take whatever is there."""
+    monkeypatch.chdir(tmp_path)
+    frame = _damage_column(BASE_FRAME, column, JUNK[junk])
+    for ranker in ("baseline", "profile"):
+        argv = ["recommend", "--seed", "100", "--ranker", ranker]
+        code, captured = _run(frame, argv, capsys)
+        assert code == 0, captured.err
+        assert " nan" not in captured.out and "None -" not in captured.out
+
+
 @pytest.mark.parametrize("argv", COMMANDS, ids=" ".join)
 def test_an_undamaged_catalog_passes_every_command(tmp_path, monkeypatch, capsys, argv):
     """Without this, the law below would hold for a command that always refuses."""
