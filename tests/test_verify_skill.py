@@ -721,3 +721,60 @@ def test_sigterm_before_a_started_process_is_recorded_still_stops_it(
     (evidence,) = out.iterdir()
     assert "| cleanup | pass |" in (evidence / "summary.md").read_text("utf-8")
     assert not (own_checkout / "data/ui-testing/instance.json").exists()
+
+
+def test_sigterm_before_the_handles_writer_is_recorded_still_owns_the_handle(
+    own_checkout, tmp_path, monkeypatch
+):
+    """The launcher wrote its handle, but no poll has seen the launcher yet."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    handle = own_checkout / "data/ui-testing/instance.json"
+    real_record, writers = verify.Run.record_launcher, []
+
+    def record_launcher(self):
+        deadline = time.monotonic() + 60
+        while not writers:
+            assert time.monotonic() < deadline, "no handle within 60 seconds"
+            try:
+                writers.append(json.loads(handle.read_text(encoding="utf-8"))["pid"])
+            except (OSError, ValueError):  # not there yet, or half written
+                time.sleep(0.01)
+                continue
+            assert writers[0] not in [o["pid"] for o in self.state["launcher"]]
+            signal.raise_signal(signal.SIGTERM)
+        real_record(self)
+
+    monkeypatch.setattr(verify.Run, "record_launcher", record_launcher)
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert_nothing_left(own_checkout, out, port)
+    (evidence,) = out.iterdir()
+    state = json.loads((evidence / "launch.json").read_text(encoding="utf-8"))
+    assert writers[0] in [o["pid"] for o in state["launcher"]]
+    cleanup = (evidence / "cleanup.txt").read_text(encoding="utf-8")
+    assert "$ npm run ui:stop" in cleanup and "did not launch" not in cleanup
+
+
+def test_a_second_sigterm_does_not_interrupt_the_unwinding_of_the_first(
+    own_checkout, tmp_path, monkeypatch
+):
+    """It lands before the cleanup's shield is up, so only the handler can stop it."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    unwound = []
+
+    def drive(run):
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            assert not run.shielded
+            signal.raise_signal(signal.SIGTERM)
+            unwound.append(True)
+
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)], drive=drive)
+    assert exit_info.value.code == 143
+    assert unwound, "the second signal cut the unwinding short"
+    assert_nothing_left(own_checkout, out, port)
