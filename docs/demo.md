@@ -208,9 +208,10 @@ keys mean the defaults: no qualities, the hybrid ranker and exclusion off
 page replaces the fragment with its current state using `history.replaceState`,
 so Back still leaves the page rather than stepping through settings. The keys are
 written in a fixed order: seed, likes, dislikes, ranker, exclude. Clearing the seed
-clears the fragment. "Copy link to these results", under the results, copies the
-address; if the browser has no clipboard or refuses it, the page shows the address
-in a selected field to copy by hand.
+clears the fragment. "Copy link to these results", under the results, copies an
+address built from the settings on screen, so it opens these results even after an
+in-page anchor changed the fragment; if the browser has no clipboard or refuses it,
+the page shows the address in a selected field to copy by hand.
 
 - **What is ignored.** Only values this page can show are applied: a track id in
   `catalog.json`, a quality that has a chip and a known ranker. The rest are
