@@ -135,10 +135,11 @@ are scored against, so they say little about rankers that can see it. The
 held-out tag metric scores on tags the rankers cannot see.
 
 - **Split.** Each track's tags are split into a visible and a held-out half by a
-  seeded shuffle of its sorted tags (`HOLDOUT_SEED`, recorded in the report),
+  seeded shuffle of its sorted distinct tags (`HOLDOUT_SEED`, recorded in the
+  report), so a tag that a track lists twice is never in both halves. It is
   keyed on the track id so row order does not matter. The held-out half is 50%
   of the tags (`HOLDOUT_FRACTION`, rounded, at least one tag on each side).
-  Tracks with fewer than two tags have nothing to hide.
+  Tracks with fewer than two distinct tags have nothing to hide.
 - **What rankers see.** Every ranker, including `random` and `popular`, is run
   on a catalog view whose `tags` column holds only the visible tags, and the
   `HeldOut` class builds it. The existing metrics still use the full catalog, so

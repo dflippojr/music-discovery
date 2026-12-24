@@ -633,6 +633,57 @@ def test_holdout_is_deterministic_disjoint_and_half(tagged):
         HeldOut(tagged, fraction=1.0)
 
 
+def test_hidden_tags_are_not_visible():
+    frame = make_frame(per_genre=2)
+    frame["tags"] = [["punk", "punk"]] * len(frame)
+    holdout = HeldOut(Catalog(frame))
+    assert not any(h & v for h, v in zip(holdout.held, holdout.visible, strict=True))
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    tag_lists=st.lists(
+        st.lists(
+            st.sampled_from(["ambient", "drone", "lo-fi", "\u6771", ""]), max_size=8
+        ),
+        min_size=6,
+        max_size=6,
+    ),
+    fraction=st.sampled_from([0.1, 0.5, 0.9]),
+)
+def test_no_tag_list_puts_a_tag_in_both_halves(tag_lists, fraction):
+    """Any lists `Catalog.load` accepts, repeats included, split without a leak."""
+    frame = make_frame(per_genre=2).sort_values("track_id")
+    catalog = Catalog(frame.assign(tags=tag_lists))
+    holdout = HeldOut(catalog, fraction)
+    shown = holdout.view().frame["tags"]
+    for tags, held, visible in zip(tag_lists, holdout.held, shown, strict=True):
+        assert not held & set(visible)
+        assert held | set(visible) == set(tags)
+        assert bool(held) == (len(set(tags)) >= 2)
+    # Repeating a tag changes nothing: the split depends on the distinct tags only.
+    distinct = HeldOut(
+        Catalog(frame.assign(tags=[sorted(set(t)) for t in tag_lists])), fraction
+    )
+    assert (holdout.held, holdout.visible) == (distinct.held, distinct.visible)
+
+
+def test_split_of_distinct_tags_is_pinned():
+    """Published reports used this split, so it must not move (#285)."""
+    frame = make_frame(per_genre=2).sort_values("track_id")
+    pool = ["ambient", "drone", "lo-fi", "tape"]
+    frame["tags"] = [pool[: 2 + i % 3] for i in range(len(frame))]
+    holdout = HeldOut(Catalog(frame))
+    assert [sorted(tags) for tags in holdout.held] == [
+        ["drone"],
+        ["ambient", "lo-fi"],
+        ["ambient", "drone"],
+        ["ambient"],
+        ["ambient", "lo-fi"],
+        ["lo-fi", "tape"],
+    ]
+
+
 class Spy:
     """Wraps a ranker and records everything it is shown."""
 
