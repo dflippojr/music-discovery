@@ -64,7 +64,7 @@ def catalog_version(manifest_path: Path | None, catalog: Catalog) -> dict:
     if manifest_path is not None and manifest_path.exists():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             raise EvaluationError(
                 f"cannot read ingest manifest {manifest_path} ({error})"
             ) from error

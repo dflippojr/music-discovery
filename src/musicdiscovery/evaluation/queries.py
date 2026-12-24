@@ -72,7 +72,7 @@ def generate_queries(
 def _recorded_size(path: Path) -> int | None:
     try:
         return json.loads(path.read_text(encoding="utf-8")).get("catalog_tracks")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, RecursionError, AttributeError):
         return None
 
 
@@ -127,7 +127,13 @@ def load_queries(path: Path, catalog: Catalog) -> list[Query]:
             for q in payload["queries"]
         ]
         expected = payload.get("catalog_tracks")
-    except (ValueError, KeyError, TypeError, OverflowError) as error:
+    except (
+        ValueError,
+        RecursionError,
+        KeyError,
+        TypeError,
+        OverflowError,
+    ) as error:
         raise EvaluationError(f"cannot read queries at {path}: {error!r}") from error
     if expected is not None and expected != len(catalog):
         raise EvaluationError(

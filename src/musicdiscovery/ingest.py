@@ -229,7 +229,7 @@ def _cached_result(
     """Trust only matching metadata describing a readable, consistent catalog."""
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(manifest, dict):
         return None
