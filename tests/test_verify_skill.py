@@ -667,6 +667,29 @@ def test_sigterm_at_any_stage_leaves_nothing(
         assert_nothing_left(own_checkout, out, port)
 
 
+@pytest.mark.parametrize(
+    ("stage", "waits"),
+    [("record_launcher", False), ("doctor", True)],
+    ids=["before-the-handle", "after-a-stop"],
+)
+def test_sigterm_cleanup_waits_for_the_launcher_only_after_a_stop(
+    own_checkout, tmp_path, monkeypatch, stage, waits
+):
+    """A needless wait gives whoever sent the SIGTERM time to send SIGKILL."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    signal_first(monkeypatch, stage)
+    real_wait, timeouts = verify.wait_gone, []
+
+    def wait_gone(owned, timeout):
+        timeouts.append(timeout)
+        return real_wait(owned, timeout)
+
+    monkeypatch.setattr(verify, "wait_gone", wait_gone)
+    with pytest.raises(SystemExit):
+        verify.main(["--port", str(free_port()), "--out", str(tmp_path / "out")])
+    assert (verify.EXIT_TIMEOUT in timeouts) is waits
+
+
 @pytest.mark.parametrize("step", ["launch", "drive"])
 def test_sigterm_before_a_started_process_is_recorded_still_stops_it(
     own_checkout, tmp_path, monkeypatch, step

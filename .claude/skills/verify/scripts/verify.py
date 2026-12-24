@@ -112,7 +112,8 @@ class Run:
         A handler and not SIG_IGN: the commands that cleanup starts would inherit
         SIG_IGN, and then could not be stopped.
         """
-        first, self.terminated = not self.terminated, True
+        first = not self.terminated
+        self.terminated = True
         if first and not self.shielded:
             raise SystemExit(TERMINATED)
 
@@ -186,16 +187,17 @@ class Run:
         owner = self.handle_owner()
         if owner is not None:
             raise StepFailed(owned_by(owner[0]))
-        with open(self.evidence / "launcher.log", "wb") as log, self.shield():
-            process = subprocess.Popen(
-                [self.node, "scripts/ui-command.mjs", "start"]
-                + ["--port", str(self.port)],
-                cwd=ROOT,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-            )
-            self.state["launcher"].append(identity(process.pid))
+        with open(self.evidence / "launcher.log", "wb") as log:
+            with self.shield():
+                process = subprocess.Popen(
+                    [self.node, "scripts/ui-command.mjs", "start"]
+                    + ["--port", str(self.port)],
+                    cwd=ROOT,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
+                self.state["launcher"].append(identity(process.pid))
         self.save()
         deadline = time.monotonic() + LAUNCH_TIMEOUT
         while time.monotonic() < deadline:
