@@ -59,7 +59,9 @@ anything starts.
    ignores: `launch.json`, `launcher.log`, `doctor.txt`, `drive.txt`,
    `screenshots/<feature>-<desktop|phone>.png`, Playwright failure traces in
    `drive-results/`, `cleanup.txt` and `summary.md`.
-5. **Cleanup.** This step always runs, even when an earlier step fails. It
+5. **Cleanup.** This step always runs, even when an earlier step fails or the run
+   gets SIGINT or SIGTERM. A SIGTERM ends the run with exit code 143 after the
+   cleanup, and further ones do not cut the cleanup short. It
    stops the recorded drive process and its browsers, then runs the contract's
    "Teardown" (`npm run ui:stop`), but only when the handle is this run's: it
    names the launched instance, or a recorded launcher process wrote it. If a

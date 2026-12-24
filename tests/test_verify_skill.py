@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -519,3 +520,261 @@ def test_launch_owns_a_handle_its_launcher_wrote_before_readiness(
     assert f"$ npm run ui:recover\nRecovered {instance}" in cleanup
     assert "did not launch" not in cleanup
     assert not run.handle.exists()
+
+
+# --- SIGTERM (#284) -----------------------------------------------------------
+
+CHECKOUT_FILES = [
+    ".claude/skills/verify/scripts/verify.py",
+    ".claude/skills/verify/scripts/doctor.py",
+    "scripts/ui-command.mjs",
+    "scripts/ui_instance.py",
+    "scripts/csp.json",
+    "scripts/build_demo_fixture.py",
+    "tests/catalog_factory.py",
+]
+
+
+@pytest.fixture
+def own_checkout(tmp_path, monkeypatch):
+    """A copy of the skill and the launcher, so its handle is never another run's.
+
+    Whatever a run leaves behind is stopped by the PIDs it recorded.
+    """
+    tree = tmp_path / "checkout"
+    for name in CHECKOUT_FILES:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SCRIPTS.parents[3] / name, tree / name)
+    # Without a .venv in the copy, ui-command.mjs runs the `python` on PATH.
+    path = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    for name in os.environ:
+        if name.startswith(("MUSICDISCOVERY_", "FMA_")) or name in {
+            "DEMO_BUNDLE",
+            "DATABASE_URL",
+            "API_KEY",
+            "OPENAI_API_KEY",
+        }:
+            monkeypatch.delenv(name)
+    yield tree
+    owned = []
+    for state in (tmp_path / "out").glob("*/launch.json"):
+        owned += json.loads(state.read_text(encoding="utf-8"))["launcher"]
+    handle = tree / "data/ui-testing/instance.json"
+    if handle.exists():
+        saved = json.loads(handle.read_text(encoding="utf-8"))
+        owned.append({"pid": saved["pid"], "created": saved["created"]})
+    verify.stop_recorded(list(reversed(owned)), [])
+
+
+def assert_nothing_left(tree, out, port):
+    """No recorded process, listener, handle or run directory, and a FAIL summary."""
+    (evidence,) = out.iterdir()
+    state = json.loads((evidence / "launch.json").read_text(encoding="utf-8"))
+    assert state["launcher"], "the run recorded no launcher"
+    assert [o for o in state["launcher"] + state["drive"] if verify.alive(o)] == []
+    assert doctor.listening_addresses(port) == []
+    assert list((tree / "data/ui-testing").glob("*")) == []  # or never made
+    summary = (evidence / "summary.md").read_text(encoding="utf-8")
+    assert "Result: **FAIL**" in summary
+    assert "| cleanup | pass |" in summary
+    assert "| signal | FAIL | stopped by SIGTERM |" in summary
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows ends a process without letting it catch the signal"
+)
+@pytest.mark.parametrize("signals", ["one", "repeated"])
+def test_sigterm_cleans_up_a_run_that_wrote_its_handle(own_checkout, tmp_path, signals):
+    """`repeated` also signals all through the cleanup, which must not abort it."""
+    out, port = tmp_path / "out", free_port()
+    handle = own_checkout / "data/ui-testing/instance.json"
+    run = subprocess.Popen(
+        [
+            sys.executable,
+            str(own_checkout / ".claude/skills/verify/scripts/verify.py"),
+            *("--port", str(port), "--out", str(out)),
+        ],
+        cwd=own_checkout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not handle.exists():
+            assert run.poll() is None, "the run ended before it wrote its handle"
+            assert time.monotonic() < deadline, "no handle within 60 seconds"
+            time.sleep(0.01)
+        run.terminate()
+        while signals == "repeated" and run.poll() is None:
+            assert time.monotonic() < deadline, "the run did not end"
+            time.sleep(0.02)
+            run.terminate()
+        code = run.wait(timeout=60)
+    finally:
+        if run.poll() is None:
+            run.kill()
+            run.wait()
+    assert_nothing_left(own_checkout, out, port)
+    # One more signal while Python exits, after the cleanup, may end it with -15.
+    assert code == 143 or (signals == "repeated" and code == -signal.SIGTERM)
+
+
+def signal_first(monkeypatch, name):
+    """Make `Run.<name>` get a SIGTERM just before it does its work."""
+    real = getattr(verify.Run, name)
+
+    def signalled(self, *args):
+        signal.raise_signal(signal.SIGTERM)
+        return real(self, *args)
+
+    monkeypatch.setattr(verify.Run, name, signalled)
+
+
+# raise_signal reaches the handler on every OS, so these run on Windows too.
+@pytest.mark.parametrize(
+    "stages",
+    [
+        ["record_launcher"],
+        ["doctor"],
+        ["drive"],
+        ["cleanup"],
+        ["leftovers"],
+        ["write_summary"],
+        ["doctor", "cleanup", "leftovers", "write_summary"],
+    ],
+    ids="+".join,
+)
+def test_sigterm_at_any_stage_leaves_nothing(
+    own_checkout, tmp_path, monkeypatch, stages
+):
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    for stage in stages:
+        signal_first(monkeypatch, stage)
+    out, port = tmp_path / "out", free_port()
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert signal.getsignal(signal.SIGTERM) == before
+    if stages == ["write_summary"]:
+        # Too late for the summary's own rows; the exit code still says it.
+        (evidence,) = out.iterdir()
+        assert "| cleanup | pass |" in (evidence / "summary.md").read_text("utf-8")
+        assert not (own_checkout / "data/ui-testing/instance.json").exists()
+        assert doctor.listening_addresses(port) == []
+    else:
+        assert_nothing_left(own_checkout, out, port)
+
+
+@pytest.mark.parametrize(
+    ("stage", "waits"),
+    [("record_launcher", False), ("doctor", True)],
+    ids=["before-the-handle", "after-a-stop"],
+)
+def test_sigterm_cleanup_waits_for_the_launcher_only_after_a_stop(
+    own_checkout, tmp_path, monkeypatch, stage, waits
+):
+    """A needless wait gives whoever sent the SIGTERM time to send SIGKILL."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    signal_first(monkeypatch, stage)
+    real_wait, timeouts = verify.wait_gone, []
+
+    def wait_gone(owned, timeout):
+        timeouts.append(timeout)
+        return real_wait(owned, timeout)
+
+    monkeypatch.setattr(verify, "wait_gone", wait_gone)
+    with pytest.raises(SystemExit):
+        verify.main(["--port", str(free_port()), "--out", str(tmp_path / "out")])
+    assert (verify.EXIT_TIMEOUT in timeouts) is waits
+
+
+@pytest.mark.parametrize("step", ["launch", "drive"])
+def test_sigterm_before_a_started_process_is_recorded_still_stops_it(
+    own_checkout, tmp_path, monkeypatch, step
+):
+    """The signal lands between Popen and the record that cleanup works from."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    cli = own_checkout / "node_modules/@playwright/test/cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("setTimeout(() => {}, 120000);", encoding="utf-8")
+    real_identity, real_step, current, pids = verify.identity, verify.Run.step, [], []
+
+    def step_named(self, name, action):
+        current.append(name)
+        return real_step(self, name, action)
+
+    def signalled_identity(pid):
+        if current[-1] == step and not pids:
+            pids.append(real_identity(pid))
+            signal.raise_signal(signal.SIGTERM)
+        return real_identity(pid)
+
+    monkeypatch.setattr(verify.Run, "step", step_named)
+    monkeypatch.setattr(verify, "identity", signalled_identity)
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert pids and not verify.alive(pids[0])
+    (evidence,) = out.iterdir()
+    assert "| cleanup | pass |" in (evidence / "summary.md").read_text("utf-8")
+    assert not (own_checkout / "data/ui-testing/instance.json").exists()
+
+
+def test_sigterm_before_the_handles_writer_is_recorded_still_owns_the_handle(
+    own_checkout, tmp_path, monkeypatch
+):
+    """The launcher wrote its handle, but no poll has seen the launcher yet."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    handle = own_checkout / "data/ui-testing/instance.json"
+    real_record, writers = verify.Run.record_launcher, []
+
+    def record_launcher(self):
+        deadline = time.monotonic() + 60
+        while not writers:
+            assert time.monotonic() < deadline, "no handle within 60 seconds"
+            try:
+                writers.append(json.loads(handle.read_text(encoding="utf-8"))["pid"])
+            except (OSError, ValueError):  # not there yet, or half written
+                time.sleep(0.01)
+                continue
+            assert writers[0] not in [o["pid"] for o in self.state["launcher"]]
+            signal.raise_signal(signal.SIGTERM)
+        real_record(self)
+
+    monkeypatch.setattr(verify.Run, "record_launcher", record_launcher)
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert_nothing_left(own_checkout, out, port)
+    (evidence,) = out.iterdir()
+    state = json.loads((evidence / "launch.json").read_text(encoding="utf-8"))
+    assert writers[0] in [o["pid"] for o in state["launcher"]]
+    cleanup = (evidence / "cleanup.txt").read_text(encoding="utf-8")
+    assert "$ npm run ui:stop" in cleanup and "did not launch" not in cleanup
+
+
+def test_a_second_sigterm_does_not_interrupt_the_unwinding_of_the_first(
+    own_checkout, tmp_path, monkeypatch
+):
+    """It lands before the cleanup's shield is up, so only the handler can stop it."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    unwound = []
+
+    def drive(run):
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            assert not run.shielded
+            signal.raise_signal(signal.SIGTERM)
+            unwound.append(True)
+
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)], drive=drive)
+    assert exit_info.value.code == 143
+    assert unwound, "the second signal cut the unwinding short"
+    assert_nothing_left(own_checkout, out, port)
