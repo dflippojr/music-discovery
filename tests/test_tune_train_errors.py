@@ -11,6 +11,7 @@ import io
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from catalog_factory import make_frame
 from hypothesis import given
@@ -18,6 +19,7 @@ from hypothesis import strategies as st
 
 from musicdiscovery import profile_training, tuning
 from musicdiscovery.catalog import Catalog
+from musicdiscovery.cli import main
 from musicdiscovery.evaluation import (
     EvaluationError,
     generate_queries,
@@ -96,6 +98,52 @@ def test_tune_reports_unknown_seed(tmp_path, monkeypatch, capsys):
     Path("q.json").write_text(json.dumps(payload))
     assert tuning.main(["--queries", "q.json"]) == 1
     assert capsys.readouterr().err == "tune: unknown track ids: [999999]\n"
+
+
+def test_tune_without_genres_is_one_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    frame = make_frame(per_genre=100)
+    frame["genre_top"] = np.array([None] * len(frame), dtype=object)
+    Path("data/catalog").mkdir(parents=True)
+    frame.to_parquet("data/catalog/catalog.parquet", index=False)
+    assert main(["evaluate", "--generate-queries", "--queries", "q.json"]) == 0
+    monkeypatch.setattr(
+        tuning, "validation_means", lambda *_: pytest.fail("the grid ran")
+    )
+    tuning.CONFIG_PATH.parent.mkdir(parents=True)
+    tuning.CONFIG_PATH.write_bytes(b"sentinel")
+    assert tuning.main(["--queries", "q.json", "--write"]) == 1
+    assert capsys.readouterr().err == (
+        "tune: genre precision is undefined on the validation queries: "
+        "no seed that got results has a top genre\n"
+    )
+    assert tuning.CONFIG_PATH.read_bytes() == b"sentinel"
+
+
+@pytest.mark.parametrize(
+    ("column", "empty"),
+    [("genre_top", None), ("artist", None), ("genre_ids", []), ("tags", [])],
+)
+def test_tune_and_train_survive_a_catalog_without_a_field(
+    tmp_path, monkeypatch, column, empty
+):
+    """A metric that such a catalog leaves undefined is one line, not a crash."""
+    monkeypatch.chdir(tmp_path)
+    frame = make_frame()
+    blank = np.empty(len(frame), dtype=object)
+    blank[:] = [empty] * len(frame)
+    frame[column] = blank
+    Path("data/catalog").mkdir(parents=True)
+    frame.to_parquet("data/catalog/catalog.parquet", index=False)
+    catalog = Catalog(frame)
+    write_queries(Path("q.json"), generate_queries(catalog, per_split=5), catalog)
+    real_tune = tuning.tune
+    monkeypatch.setattr(tuning, "tune", lambda c, q: real_tune(c, q, ONE_CONFIG))
+    assert_one_line_or_success("tune", tuning.main, ["--queries", "q.json"])
+    # Profiles need genres, so these come from the full catalog; training reads both.
+    full = Catalog(make_frame())
+    write_profiles(Path("p.json"), generate_profiles(full, per_split=5), full)
+    assert_one_line_or_success("train", profile_training.main, ["--profiles", "p.json"])
 
 
 def test_train_reports_profile_without_history(tmp_path, monkeypatch, capsys):
