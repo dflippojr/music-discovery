@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -573,7 +574,7 @@ def assert_nothing_left(tree, out, port):
     assert state["launcher"], "the run recorded no launcher"
     assert [o for o in state["launcher"] + state["drive"] if verify.alive(o)] == []
     assert doctor.listening_addresses(port) == []
-    assert list((tree / "data/ui-testing").iterdir()) == []
+    assert list((tree / "data/ui-testing").glob("*")) == []  # or never made
     summary = (evidence / "summary.md").read_text(encoding="utf-8")
     assert "Result: **FAIL**" in summary
     assert "| cleanup | pass |" in summary
@@ -615,4 +616,85 @@ def test_sigterm_cleans_up_a_run_that_wrote_its_handle(own_checkout, tmp_path, s
             run.kill()
             run.wait()
     assert_nothing_left(own_checkout, out, port)
-    assert code == 143
+    # One more signal while Python exits, after the cleanup, may end it with -15.
+    assert code == 143 or (signals == "repeated" and code == -signal.SIGTERM)
+
+
+def signal_first(monkeypatch, name):
+    """Make `Run.<name>` get a SIGTERM just before it does its work."""
+    real = getattr(verify.Run, name)
+
+    def signalled(self, *args):
+        signal.raise_signal(signal.SIGTERM)
+        return real(self, *args)
+
+    monkeypatch.setattr(verify.Run, name, signalled)
+
+
+# raise_signal reaches the handler on every OS, so these run on Windows too.
+@pytest.mark.parametrize(
+    "stages",
+    [
+        ["record_launcher"],
+        ["doctor"],
+        ["drive"],
+        ["cleanup"],
+        ["leftovers"],
+        ["write_summary"],
+        ["doctor", "cleanup", "leftovers", "write_summary"],
+    ],
+    ids="+".join,
+)
+def test_sigterm_at_any_stage_leaves_nothing(
+    own_checkout, tmp_path, monkeypatch, stages
+):
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    for stage in stages:
+        signal_first(monkeypatch, stage)
+    out, port = tmp_path / "out", free_port()
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert signal.getsignal(signal.SIGTERM) == before
+    if stages == ["write_summary"]:
+        # Too late for the summary's own rows; the exit code still says it.
+        (evidence,) = out.iterdir()
+        assert "| cleanup | pass |" in (evidence / "summary.md").read_text("utf-8")
+        assert not (own_checkout / "data/ui-testing/instance.json").exists()
+        assert doctor.listening_addresses(port) == []
+    else:
+        assert_nothing_left(own_checkout, out, port)
+
+
+@pytest.mark.parametrize("step", ["launch", "drive"])
+def test_sigterm_before_a_started_process_is_recorded_still_stops_it(
+    own_checkout, tmp_path, monkeypatch, step
+):
+    """The signal lands between Popen and the record that cleanup works from."""
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    cli = own_checkout / "node_modules/@playwright/test/cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("setTimeout(() => {}, 120000);", encoding="utf-8")
+    real_identity, real_step, current, pids = verify.identity, verify.Run.step, [], []
+
+    def step_named(self, name, action):
+        current.append(name)
+        return real_step(self, name, action)
+
+    def signalled_identity(pid):
+        if current[-1] == step and not pids:
+            pids.append(real_identity(pid))
+            signal.raise_signal(signal.SIGTERM)
+        return real_identity(pid)
+
+    monkeypatch.setattr(verify.Run, "step", step_named)
+    monkeypatch.setattr(verify, "identity", signalled_identity)
+    out, port = tmp_path / "out", free_port()
+    with pytest.raises(SystemExit) as exit_info:
+        verify.main(["--port", str(port), "--out", str(out)])
+    assert exit_info.value.code == 143
+    assert pids and not verify.alive(pids[0])
+    (evidence,) = out.iterdir()
+    assert "| cleanup | pass |" in (evidence / "summary.md").read_text("utf-8")
+    assert not (own_checkout / "data/ui-testing/instance.json").exists()

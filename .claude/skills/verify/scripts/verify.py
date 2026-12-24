@@ -5,14 +5,17 @@ Usage: python .claude/skills/verify/scripts/verify.py [--feature NAME] [--port N
 Follows docs/ui-testing.md: the same launcher as `npm run ui:start`, the same
 teardown as `npm run ui:stop`, and `npm run ui:recover` only after the owned
 launcher has exited. Evidence goes to .verify/<UTC timestamp>/ (git-ignored).
-Cleanup always runs and exits non-zero if anything it started is left behind.
+Cleanup always runs, after SIGINT or SIGTERM too, and exits non-zero if anything
+it started is left behind.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -32,6 +35,7 @@ READY_LINE = re.compile(r"UI_INSTANCE=(run-[0-9a-f]{16}) PID=(\d+)")
 LAUNCH_TIMEOUT = 60
 DRIVE_TIMEOUT = 600
 EXIT_TIMEOUT = 15
+TERMINATED = 143  # 128 + SIGTERM, as a shell reports it
 
 
 class StepFailed(Exception):
@@ -99,6 +103,29 @@ class Run:
         }
         self.steps = []
         self.node = shutil.which("node")
+        self.terminated = False  # whether a SIGTERM has arrived
+        self.shielded = False  # whether a SIGTERM is only noted for now
+
+    def on_sigterm(self, signum, frame):
+        """Unwind to the cleanup in `execute`, once and never out of a shield.
+
+        A handler and not SIG_IGN: the commands that cleanup starts would inherit
+        SIG_IGN, and then could not be stopped.
+        """
+        first, self.terminated = not self.terminated, True
+        if first and not self.shielded:
+            raise SystemExit(TERMINATED)
+
+    @contextlib.contextmanager
+    def shield(self):
+        """Hold a SIGTERM back until a started process is on record for cleanup."""
+        self.shielded = True
+        try:
+            yield
+        finally:
+            self.shielded = False
+        if self.terminated:
+            raise SystemExit(TERMINATED)
 
     def save(self):
         (self.evidence / "launch.json").write_text(
@@ -138,11 +165,14 @@ class Run:
         )
         return str(saved.get("instance")), ours
 
-    def record_launcher(self, process):
+    def record_launcher(self):
         """Record processes under the owned wrapper while it runs."""
+        wrapper = self.state["launcher"][0]
         recorded = {o["pid"] for o in self.state["launcher"]}
         try:
-            for child in psutil.Process(process.pid).children(recursive=True):
+            if not alive(wrapper):
+                return
+            for child in psutil.Process(wrapper["pid"]).children(recursive=True):
                 if child.pid not in recorded:
                     self.state["launcher"].append(identity(child.pid))
         except psutil.NoSuchProcess:
@@ -156,7 +186,7 @@ class Run:
         owner = self.handle_owner()
         if owner is not None:
             raise StepFailed(owned_by(owner[0]))
-        with open(self.evidence / "launcher.log", "wb") as log:
+        with open(self.evidence / "launcher.log", "wb") as log, self.shield():
             process = subprocess.Popen(
                 [self.node, "scripts/ui-command.mjs", "start"]
                 + ["--port", str(self.port)],
@@ -165,7 +195,7 @@ class Run:
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
-        self.state["launcher"].append(identity(process.pid))
+            self.state["launcher"].append(identity(process.pid))
         self.save()
         deadline = time.monotonic() + LAUNCH_TIMEOUT
         while time.monotonic() < deadline:
@@ -183,7 +213,7 @@ class Run:
                 raise StepFailed(failed)
             # The Python launcher writes the handle before readiness, so record
             # it now: a launcher that crashes before then still owns its handle.
-            self.record_launcher(process)
+            self.record_launcher()
             time.sleep(0.2)
         else:
             raise StepFailed(f"no readiness line within {LAUNCH_TIMEOUT} seconds")
@@ -191,7 +221,7 @@ class Run:
         self.state["instance"] = instance
         self.state["instance_dir"] = f"data/ui-testing/{instance}"
         # Record the Python launcher and anything else under the owned wrapper.
-        self.record_launcher(process)
+        self.record_launcher()
         return f"{instance} at {self.url}/ (launcher PID {match.group(2)})"
 
     def doctor(self):
@@ -217,10 +247,11 @@ class Run:
             "VERIFY_EVIDENCE": str(self.evidence),
         }
         with open(self.evidence / "drive.txt", "wb") as out:
-            process = subprocess.Popen(
-                args, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT
-            )
-            self.state["drive"].append(identity(process.pid))
+            with self.shield():
+                process = subprocess.Popen(
+                    args, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT
+                )
+                self.state["drive"].append(identity(process.pid))
             self.save()
             try:
                 code = process.wait(timeout=DRIVE_TIMEOUT)
@@ -232,6 +263,10 @@ class Run:
 
     def cleanup(self):
         notes = []
+        # A run stopped while it waited may not have recorded the process that
+        # wrote the handle, and then would take the handle for another run's.
+        if self.state["launcher"]:
+            self.record_launcher()
         # Browsers and workers are descendants of the recorded drive process.
         for owned in self.state["drive"]:
             if alive(owned):
@@ -242,10 +277,14 @@ class Run:
         # Teardown and recovery act on whatever the shared handle names, so run
         # them only for the handle this run's launcher wrote.
         owner = self.handle_owner()
+        grace = 0
         if owner is not None and owner[1] and self.node:
             _, output = self.command("stop", name="stop")
             notes.append(output)
-        survivors = wait_gone(self.state["launcher"], EXIT_TIMEOUT)
+            grace = EXIT_TIMEOUT
+        # Without a stop nothing told the launcher to exit, so waiting would only
+        # give whoever sent a SIGTERM time to follow it with SIGKILL.
+        survivors = wait_gone(self.state["launcher"], grace)
         if survivors:
             # Stop could not reach the instance (for example, still building).
             stop_recorded(list(reversed(self.state["launcher"])), notes)
@@ -323,16 +362,30 @@ class Run:
         return True
 
     def execute(self, drive=None):
+        # SIGTERM's default action would end the process without any `finally`.
+        previous = signal.signal(signal.SIGTERM, self.on_sigterm)
         try:
-            # Later steps run only after earlier ones pass.
-            _ = (
-                self.step("launch", self.launch)
-                and self.step("doctor", self.doctor)
-                and self.step("drive", (lambda: drive(self)) if drive else self.drive)
-            )
+            try:
+                # Later steps run only after earlier ones pass.
+                _ = (
+                    self.step("launch", self.launch)
+                    and self.step("doctor", self.doctor)
+                    and self.step(
+                        "drive", (lambda: drive(self)) if drive else self.drive
+                    )
+                )
+            finally:
+                # Nothing may abort the cleanup below. It has its own `finally`
+                # because a first SIGTERM can still raise before this line.
+                self.shielded = True
         finally:
             self.step("cleanup", self.cleanup)
+            if self.terminated:
+                self.steps.append(("signal", False, "stopped by SIGTERM"))
             self.write_summary()
+            signal.signal(signal.SIGTERM, previous)
+        if self.terminated:
+            raise SystemExit(TERMINATED)
         return all(ok for _, ok, _ in self.steps)
 
     def write_summary(self):
