@@ -120,6 +120,31 @@ def test_tune_without_genres_is_one_error(tmp_path, monkeypatch, capsys):
     assert tuning.CONFIG_PATH.read_bytes() == b"sentinel"
 
 
+def test_tune_refuses_an_undefined_genre_ndcg(tmp_path, monkeypatch, capsys):
+    """Every seed is its genre's only track: precision is 0, but nDCG has no ideal."""
+    monkeypatch.chdir(tmp_path)
+    frame = make_frame(per_genre=100)
+    frame["genre_top"] = [f"genre{track}" for track in frame["track_id"]]
+    Path("data/catalog").mkdir(parents=True)
+    frame.to_parquet("data/catalog/catalog.parquet", index=False)
+    assert main(["evaluate", "--generate-queries", "--queries", "q.json"]) == 0
+    capsys.readouterr()
+    # Two configs, so that keeping the first one is a choice.
+    grid = {**ONE_CONFIG, "mmr_lambda": (0.2, 0.6)}
+    real_tune = tuning.tune
+    monkeypatch.setattr(tuning, "tune", lambda c, q: real_tune(c, q, grid))
+    tuning.CONFIG_PATH.parent.mkdir(parents=True)
+    tuning.CONFIG_PATH.write_bytes(b"sentinel")
+    assert tuning.main(["--queries", "q.json", "--write"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "tune: genre nDCG is undefined on the validation queries: "
+        "no seed that got results shares its top genre with another track\n"
+    )
+    assert captured.out == ""
+    assert tuning.CONFIG_PATH.read_bytes() == b"sentinel"
+
+
 @pytest.mark.parametrize(
     ("column", "empty"),
     [("genre_top", None), ("artist", None), ("genre_ids", []), ("tags", [])],

@@ -42,6 +42,29 @@ def test_unknown_artist_is_not_printed_as_nan(tmp_path, capsys, extra):
     assert out.count("Unknown artist") == 12  # the tracks blanked above
 
 
+# The same names as BLANK_ARTISTS in tests/demo/browser.test.mjs. Python and
+# JavaScript disagree on U+001C to U+001F, U+0085 and U+FEFF as white space.
+@pytest.mark.parametrize(
+    ("artist", "shown"),
+    [
+        (None, "Unknown artist"),
+        ("", "Unknown artist"),
+        ("   ", "Unknown artist"),
+        ("\t\n\u00a0\u3000", "Unknown artist"),
+        ("\x1c\x1f\x85", "Unknown artist"),
+        ("\ufeff", "\ufeff"),
+        (" artist0 ", " artist0 "),
+    ],
+)
+def test_a_blank_artist_is_shown_as_unknown(tmp_path, capsys, artist, shown):
+    frame = make_frame(per_genre=5)
+    frame["artist"] = artist
+    (tmp_path / "catalog").mkdir()
+    frame.to_parquet(tmp_path / "catalog" / "catalog.parquet", index=False)
+    results = recommend(tmp_path, capsys, "baseline")
+    assert [r["artist"] for r in results] == [shown] * 5
+
+
 def test_recommend_reads_a_data_dir_outside_the_working_directory(
     tmp_path, capsys, monkeypatch
 ):

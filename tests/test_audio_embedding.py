@@ -724,6 +724,22 @@ def test_embed_audio_refuses_a_negative_sample_seed_before_the_model(
         assert f"argument --sample-seed: '{value}'" in err and reason in err
 
 
+def test_embed_audio_refuses_a_limit_below_one_before_the_model(
+    catalog, capsys, monkeypatch
+):
+    write_catalog(catalog)
+    write_archive(Path("data") / "audio.zip", catalog)
+    monkeypatch.setattr(
+        cli, "SentenceTransformerEncoder", lambda threads: pytest.fail("model loaded")
+    )
+    for value in ("0", "-1"):
+        with pytest.raises(SystemExit) as info:
+            main(["embed-audio", "--archive", "data/audio.zip", "--limit", value])
+        assert info.value.code == 2
+        err = capsys.readouterr().err
+        assert f"argument --limit: '{value}' must be at least 1" in err
+
+
 def integer_options():
     """Every subcommand option whose argparse type reads a whole number."""
     (commands,) = (
