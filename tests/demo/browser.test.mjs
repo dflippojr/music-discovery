@@ -1613,7 +1613,7 @@ describe("result presentation", () => {
     ["\ufeff", "\ufeff"],
     [" artist0 ", " artist0 "],
   ];
-  test("the track label names a blank artist as the command line does (#299)", () => {
+  test("the track label names a blank artist as the command line does (#298)", () => {
     for (const [name, shown] of BLANK_ARTISTS) {
       const data = { ids: [100], titles: ["Synthetic title"], artists: [name], artist: [0] };
       assert.equal(trackLabel(data, 0), `Synthetic title — ${shown}`, JSON.stringify(name));

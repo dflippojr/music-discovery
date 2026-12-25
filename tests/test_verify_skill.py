@@ -523,7 +523,7 @@ def test_launch_owns_a_handle_its_launcher_wrote_before_readiness(
     assert not run.handle.exists()
 
 
-# --- SIGTERM (#284) and SIGINT (#298) -------------------------------------------
+# --- SIGTERM (#284) and SIGINT (#299) -------------------------------------------
 
 CHECKOUT_FILES = [
     ".claude/skills/verify/scripts/verify.py",
@@ -868,7 +868,7 @@ def test_a_second_sigterm_does_not_interrupt_the_unwinding_of_the_first(
 def test_cleanup_survives_a_drive_process_that_ends_while_it_looks(
     tmp_path, monkeypatch
 ):
-    """Ctrl+C reaches the browsers too, so they end while cleanup lists them (#298)."""
+    """Ctrl+C reaches the browsers too, so they end while cleanup lists them (#299)."""
     parent = subprocess.Popen(
         [
             sys.executable,
