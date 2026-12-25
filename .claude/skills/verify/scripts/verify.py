@@ -58,6 +58,17 @@ def alive(owned):
         return False
 
 
+def descendants(owned):
+    """Identities under a recorded process; one that ends meanwhile is left out."""
+    found = []
+    if alive(owned):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            for child in psutil.Process(owned["pid"]).children(recursive=True):
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    found.append(identity(child.pid))
+    return found
+
+
 def wait_gone(owned, timeout):
     deadline = time.monotonic() + timeout
     while any(alive(o) for o in owned) and time.monotonic() < deadline:
@@ -176,15 +187,9 @@ class Run:
     def record_launcher(self):
         """Record processes under the owned wrapper while it runs."""
         wrapper = self.state["launcher"][0]
-        recorded = {o["pid"] for o in self.state["launcher"]}
-        try:
-            if not alive(wrapper):
-                return
-            for child in psutil.Process(wrapper["pid"]).children(recursive=True):
-                if child.pid not in recorded:
-                    self.state["launcher"].append(identity(child.pid))
-        except psutil.NoSuchProcess:
-            return
+        for child in descendants(wrapper):
+            if child not in self.state["launcher"]:
+                self.state["launcher"].append(child)
         self.save()
 
     def launch(self):
@@ -277,10 +282,8 @@ class Run:
         if self.state["launcher"]:
             self.record_launcher()
         # Browsers and workers are descendants of the recorded drive process.
-        for owned in self.state["drive"]:
-            if alive(owned):
-                for child in psutil.Process(owned["pid"]).children(recursive=True):
-                    self.state["drive"].append(identity(child.pid))
+        for owned in list(self.state["drive"]):
+            self.state["drive"] += descendants(owned)
         self.save()
         stop_recorded(self.state["drive"], notes)
         # Teardown and recovery act on whatever the shared handle names, so run
