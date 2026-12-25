@@ -35,7 +35,7 @@ READY_LINE = re.compile(r"UI_INSTANCE=(run-[0-9a-f]{16}) PID=(\d+)")
 LAUNCH_TIMEOUT = 60
 DRIVE_TIMEOUT = 600
 EXIT_TIMEOUT = 15
-TERMINATED = 143  # 128 + SIGTERM, as a shell reports it
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 class StepFailed(Exception):
@@ -103,30 +103,35 @@ class Run:
         }
         self.steps = []
         self.node = shutil.which("node")
-        self.terminated = False  # whether a SIGTERM has arrived
-        self.shielded = False  # whether a SIGTERM is only noted for now
+        self.stopped_by = None  # the first of STOP_SIGNALS that arrived
+        self.shielded = False  # whether a signal is only noted for now
 
-    def on_sigterm(self, signum, frame):
+    def exit_stopped(self):
+        """End the run with 128 + the signal, as a shell reports it."""
+        raise SystemExit(128 + self.stopped_by)
+
+    def on_signal(self, signum, frame):
         """Unwind to the cleanup in `execute`, once and never out of a shield.
 
         A handler and not SIG_IGN: the commands that cleanup starts would inherit
         SIG_IGN, and then could not be stopped.
         """
-        first = not self.terminated
-        self.terminated = True
-        if first and not self.shielded:
-            raise SystemExit(TERMINATED)
+        if self.stopped_by is not None:
+            return
+        self.stopped_by = signal.Signals(signum)
+        if not self.shielded:
+            self.exit_stopped()
 
     @contextlib.contextmanager
     def shield(self):
-        """Hold a SIGTERM back until a started process is on record for cleanup."""
+        """Hold a signal back until a started process is on record for cleanup."""
         self.shielded = True
         try:
             yield
         finally:
             self.shielded = False
-        if self.terminated:
-            raise SystemExit(TERMINATED)
+        if self.stopped_by is not None:
+            self.exit_stopped()
 
     def save(self):
         (self.evidence / "launch.json").write_text(
@@ -134,12 +139,14 @@ class Run:
         )
 
     def command(self, *args, name):
+        # In its own session (POSIX), so one more Ctrl+C does not end it half done.
         result = subprocess.run(
             [self.node, "scripts/ui-command.mjs", *args],
             cwd=ROOT,
             capture_output=True,
             text=True,
             timeout=60,
+            start_new_session=True,
         )
         output = (result.stdout + result.stderr).strip()
         return result.returncode, f"$ npm run ui:{name}\n{output}"
@@ -285,7 +292,7 @@ class Run:
             notes.append(output)
             grace = EXIT_TIMEOUT
         # Without a stop nothing told the launcher to exit, so waiting would only
-        # give whoever sent a SIGTERM time to follow it with SIGKILL.
+        # give whoever sent the signal time to follow it with SIGKILL.
         survivors = wait_gone(self.state["launcher"], grace)
         if survivors:
             # Stop could not reach the instance (for example, still building).
@@ -364,8 +371,9 @@ class Run:
         return True
 
     def execute(self, drive=None):
-        # SIGTERM's default action would end the process without any `finally`.
-        previous = signal.signal(signal.SIGTERM, self.on_sigterm)
+        # SIGTERM's default action would end the process without any `finally`, and
+        # Python's KeyboardInterrupt could cut the cleanup short.
+        previous = {s: signal.signal(s, self.on_signal) for s in STOP_SIGNALS}
         try:
             try:
                 # Later steps run only after earlier ones pass.
@@ -378,16 +386,18 @@ class Run:
                 )
             finally:
                 # Nothing may abort the cleanup below. It has its own `finally`
-                # because a first SIGTERM can still raise before this line.
+                # because a first signal can still raise before this line.
                 self.shielded = True
         finally:
             self.step("cleanup", self.cleanup)
-            if self.terminated:
-                self.steps.append(("signal", False, "stopped by SIGTERM"))
+            if self.stopped_by is not None:
+                detail = f"stopped by {self.stopped_by.name}"
+                self.steps.append(("signal", False, detail))
             self.write_summary()
-            signal.signal(signal.SIGTERM, previous)
-        if self.terminated:
-            raise SystemExit(TERMINATED)
+            for stop_signal, handler in previous.items():
+                signal.signal(stop_signal, handler)
+        if self.stopped_by is not None:
+            self.exit_stopped()
         return all(ok for _, ok, _ in self.steps)
 
     def write_summary(self):
