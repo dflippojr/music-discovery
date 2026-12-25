@@ -1,5 +1,6 @@
 """Guard the verify skill's doctor checks and its cleanup after a failed drive."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -862,3 +863,67 @@ def test_a_second_sigterm_does_not_interrupt_the_unwinding_of_the_first(
     assert exit_info.value.code == 143
     assert unwound, "the second signal cut the unwinding short"
     assert_nothing_left(own_checkout, out, port)
+
+
+def test_cleanup_survives_a_drive_process_that_ends_while_it_looks(
+    tmp_path, monkeypatch
+):
+    """Ctrl+C reaches the browsers too, so they end while cleanup lists them (#298)."""
+    parent = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, sys, time\n"
+            "for _ in range(2):\n"
+            "    subprocess.Popen([sys.executable, '-c', 'import time; "
+            "time.sleep(120)'])\n"
+            "time.sleep(120)",
+        ]
+    )
+    run = verify.Run(tmp_path, free_port(), None)
+    run.handle = tmp_path / "instance.json"
+    run.state["drive"].append(verify.identity(parent.pid))
+    children, ended = [], []
+    real_identity = verify.identity
+
+    def identity(pid):
+        if not ended:
+            ended.append(pid)
+            raise psutil.NoSuchProcess(pid)
+        return real_identity(pid)
+
+    try:
+        deadline = time.monotonic() + 30
+        while len(children) < 2:
+            assert time.monotonic() < deadline, "the stand-in started no children"
+            time.sleep(0.02)
+            children = psutil.Process(parent.pid).children()
+        monkeypatch.setattr(verify, "identity", identity)
+        run.cleanup()
+        (other,) = (child for child in children if child.pid != ended[0])
+        assert other.pid in [o["pid"] for o in run.state["drive"]]
+        assert parent.wait(timeout=5) is not None
+        assert not other.is_running() or other.status() == psutil.STATUS_ZOMBIE
+    finally:
+        for process in [*children, parent]:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+        parent.wait()
+
+
+def test_cleanup_commands_run_outside_the_group_that_ctrl_c_signals(
+    tmp_path, monkeypatch
+):
+    """Windows has no process groups of this kind; there the PID always differs."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/ui-command.mjs").write_text(
+        "import os\nprint('group', getattr(os, 'getpgrp', os.getpid)())",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    run = verify.Run(tmp_path, free_port(), None)
+    run.node = sys.executable
+    code, output = run.command("stop", name="stop")
+    own_group = getattr(os, "getpgrp", os.getpid)()
+    assert code == 0 and "group " in output
+    assert f"group {own_group}" not in output.splitlines()
