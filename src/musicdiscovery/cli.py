@@ -372,7 +372,9 @@ def build_parser() -> argparse.ArgumentParser:
     embed.add_argument("--archive", type=Path, default=DEFAULT_ARCHIVE)
     embed.add_argument("--vectors", type=Path, default=DEFAULT_VECTORS)
     embed.add_argument(
-        "--limit", type=int, help="embed a seeded sample of this many tracks"
+        "--limit",
+        type=positive_int,
+        help="embed a seeded sample of this many tracks, at least 1 (default: all)",
     )
     embed.add_argument(
         "--sample-seed",

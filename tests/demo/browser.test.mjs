@@ -12,7 +12,7 @@ import reports from "istanbul-reports";
 import { chromium } from "playwright";
 import v8ToIstanbul from "v8-to-istanbul";
 import { CSP } from "../../scripts/csp.mjs";
-import { FETCH_DEADLINE_MS } from "../../src/musicdiscovery/demo/ui.js";
+import { FETCH_DEADLINE_MS, trackLabel } from "../../src/musicdiscovery/demo/ui.js";
 import { startStaticServer } from "./static-server.mjs";
 
 const bundle = resolve(process.env.DEMO_BUNDLE ?? ".demo-fixture");
@@ -1602,11 +1602,30 @@ describe("deferred source recovery", () => {
 // --- result presentation ---------------------------------------------------------
 
 describe("result presentation", () => {
+  // The same names as test_a_blank_artist_is_shown_as_unknown in tests/test_cli_recommend.py;
+  // the export turns a missing name into "". Python and JavaScript disagree on U+001C to
+  // U+001F, U+0085 and U+FEFF as white space.
+  const BLANK_ARTISTS = [
+    ["", "Unknown artist"],
+    ["   ", "Unknown artist"],
+    ["\t\n\u00a0\u3000", "Unknown artist"],
+    ["\x1c\x1f\x85", "Unknown artist"],
+    ["\ufeff", "\ufeff"],
+    [" artist0 ", " artist0 "],
+  ];
+  test("the track label names a blank artist as the command line does (#298)", () => {
+    for (const [name, shown] of BLANK_ARTISTS) {
+      const data = { ids: [100], titles: ["Synthetic title"], artists: [name], artist: [0] };
+      assert.equal(trackLabel(data, 0), `Synthetic title — ${shown}`, JSON.stringify(name));
+    }
+  });
+
   const cases = [
+    ...BLANK_ARTISTS.map(([artist, shown]) => ({ title: "Synthetic title", artist, genre: 0, license: 0, source: "", expectedTitle: "Synthetic title", meta: `${shown} · Rock` })),
     { title: "Synthetic title", artist: "Synthetic artist", genre: 0, license: 0, source: "https://example.test/track", expectedTitle: "Synthetic title", meta: "Synthetic artist · Rock" },
     { title: "", artist: "Synthetic artist", genre: -1, license: -1, source: "https://example.test/track", expectedTitle: "Track 100", meta: "Synthetic artist" },
-    { title: "Synthetic title", artist: "", genre: 0, license: 0, source: "", expectedTitle: "Synthetic title", meta: "Rock" },
-    { title: "", artist: "", genre: -1, license: -1, source: "", expectedTitle: "Track 100", meta: "" },
+    { title: "Synthetic title", artist: "", genre: 0, license: 0, source: "", expectedTitle: "Synthetic title", meta: "Unknown artist · Rock" },
+    { title: "", artist: "", genre: -1, license: -1, source: "", expectedTitle: "Track 100", meta: "Unknown artist" },
   ];
   for (const isStudy of [false, true]) {
     test(`${isStudy ? "study" : "demo"} preserves missing metadata, links and rating names`, async () => {
