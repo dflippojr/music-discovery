@@ -522,7 +522,7 @@ def test_launch_owns_a_handle_its_launcher_wrote_before_readiness(
     assert not run.handle.exists()
 
 
-# --- SIGTERM (#284) -----------------------------------------------------------
+# --- SIGTERM (#284) and SIGINT (#298) -------------------------------------------
 
 CHECKOUT_FILES = [
     ".claude/skills/verify/scripts/verify.py",
@@ -567,7 +567,7 @@ def own_checkout(tmp_path, monkeypatch):
     verify.stop_recorded(list(reversed(owned)), [])
 
 
-def assert_nothing_left(tree, out, port):
+def assert_nothing_left(tree, out, port, name="SIGTERM"):
     """No recorded process, listener, handle or run directory, and a FAIL summary."""
     (evidence,) = out.iterdir()
     state = json.loads((evidence / "launch.json").read_text(encoding="utf-8"))
@@ -578,24 +578,73 @@ def assert_nothing_left(tree, out, port):
     summary = (evidence / "summary.md").read_text(encoding="utf-8")
     assert "Result: **FAIL**" in summary
     assert "| cleanup | pass |" in summary
-    assert "| signal | FAIL | stopped by SIGTERM |" in summary
+    assert f"| signal | FAIL | stopped by {name} |" in summary
+
+
+# Runs verify.py and sends SIGINT to the whole group once the launcher wrote its
+# handle, while no poll has recorded that launcher. The run itself gets the signal
+# last, so a wrapper that dies of it is already gone when the cleanup starts.
+GROUP_SIGINT_RUN = """
+import json, os, signal, sys, time
+
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import verify
+
+HANDLE = verify.ROOT / "data/ui-testing/instance.json"
+real_record, sent = verify.Run.record_launcher, []
+
+def record_launcher(self):
+    while not sent:
+        try:
+            writer = json.loads(HANDLE.read_text(encoding="utf-8"))["pid"]
+        except (OSError, ValueError):  # not there yet, or half written
+            time.sleep(0.01)
+            continue
+        assert writer not in [o["pid"] for o in self.state["launcher"]]
+        sent.append(writer)
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+        os.killpg(0, signal.SIGINT)
+        verify.wait_gone(self.state["launcher"], 0.5)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGINT])
+    real_record(self)
+
+verify.Run.record_launcher = record_launcher
+sys.exit(verify.main(sys.argv[2:]))
+"""
 
 
 @pytest.mark.skipif(
     os.name == "nt", reason="Windows ends a process without letting it catch the signal"
 )
-@pytest.mark.parametrize("signals", ["one", "repeated"])
+@pytest.mark.parametrize(
+    "signals", ["one", "repeated", "sigint-to-group", "repeated-sigint-to-group"]
+)
 def test_sigterm_cleans_up_a_run_that_wrote_its_handle(own_checkout, tmp_path, signals):
-    """`repeated` also signals all through the cleanup, which must not abort it."""
+    """`repeated` also signals all through the cleanup, which must not abort it.
+
+    Ctrl+C sends SIGINT to the whole process group: the run, node's wrapper, the
+    launcher and any command of the cleanup.
+    """
+    to_group = signals.endswith("sigint-to-group")
+    signum = signal.SIGINT if to_group else signal.SIGTERM
+
+    def send():
+        if to_group:
+            os.killpg(run.pid, signum)
+        else:
+            run.terminate()
+
     out, port = tmp_path / "out", free_port()
     handle = own_checkout / "data/ui-testing/instance.json"
     run = subprocess.Popen(
         [
             sys.executable,
+            *(["-c", GROUP_SIGINT_RUN] if signals == "sigint-to-group" else []),
             str(own_checkout / ".claude/skills/verify/scripts/verify.py"),
             *("--port", str(port), "--out", str(out)),
         ],
         cwd=own_checkout,
+        start_new_session=to_group,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -605,27 +654,31 @@ def test_sigterm_cleans_up_a_run_that_wrote_its_handle(own_checkout, tmp_path, s
             assert run.poll() is None, "the run ended before it wrote its handle"
             assert time.monotonic() < deadline, "no handle within 60 seconds"
             time.sleep(0.01)
-        run.terminate()
-        while signals == "repeated" and run.poll() is None:
+        if signals != "sigint-to-group":  # that run signals its own group
+            send()
+        while signals.startswith("repeated") and run.poll() is None:
             assert time.monotonic() < deadline, "the run did not end"
             time.sleep(0.02)
-            run.terminate()
+            send()
         code = run.wait(timeout=60)
     finally:
         if run.poll() is None:
             run.kill()
             run.wait()
-    assert_nothing_left(own_checkout, out, port)
-    # One more signal while Python exits, after the cleanup, may end it with -15.
-    assert code == 143 or (signals == "repeated" and code == -signal.SIGTERM)
+    assert_nothing_left(own_checkout, out, port, signum.name)
+    # One more signal while Python exits, after the cleanup, may end it with -signum.
+    assert code == 128 + signum or (signals.startswith("repeated") and code == -signum)
+    (evidence,) = out.iterdir()
+    cleanup = (evidence / "cleanup.txt").read_text(encoding="utf-8")
+    assert "did not launch" not in cleanup
 
 
-def signal_first(monkeypatch, name):
-    """Make `Run.<name>` get a SIGTERM just before it does its work."""
+def signal_first(monkeypatch, name, signum=signal.SIGTERM):
+    """Make `Run.<name>` get a signal just before it does its work."""
     real = getattr(verify.Run, name)
 
     def signalled(self, *args):
-        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signum)
         return real(self, *args)
 
     monkeypatch.setattr(verify.Run, name, signalled)
@@ -665,6 +718,37 @@ def test_sigterm_at_any_stage_leaves_nothing(
         assert doctor.listening_addresses(port) == []
     else:
         assert_nothing_left(own_checkout, out, port)
+
+
+@pytest.mark.parametrize(
+    ("stages", "signums"),
+    [
+        (["record_launcher"], [signal.SIGINT]),
+        (["doctor"], [signal.SIGINT]),
+        (["drive"], [signal.SIGINT]),
+        (["cleanup"], [signal.SIGINT]),
+        (["drive", "cleanup"], [signal.SIGINT, signal.SIGTERM]),
+        (["drive", "cleanup"], [signal.SIGTERM, signal.SIGINT]),
+    ],
+    ids=["launch", "doctor", "drive", "cleanup", "then-sigterm", "after-sigterm"],
+)
+def test_sigint_fails_the_run_and_names_the_first_signal(
+    own_checkout, tmp_path, monkeypatch, stages, signums
+):
+    monkeypatch.setattr(verify, "ROOT", own_checkout)
+    for stage, signum in zip(stages, signums, strict=True):
+        signal_first(monkeypatch, stage, signum)
+    out, port = tmp_path / "out", free_port()
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        code = verify.main(["--port", str(port), "--out", str(out)])
+    except SystemExit as stopped:
+        code = stopped.code
+    except KeyboardInterrupt:  # would end the whole pytest run
+        code = "KeyboardInterrupt"
+    assert signal.getsignal(signal.SIGINT) == before
+    assert_nothing_left(own_checkout, out, port, signums[0].name)
+    assert code == 128 + signums[0]
 
 
 @pytest.mark.parametrize(
