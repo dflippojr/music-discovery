@@ -66,11 +66,18 @@ def tune(
     validation = [q for q in queries if q.split == "validation"]
     ctx = Context(catalog)
     baseline = evaluate(catalog, queries, ["baseline"], resamples=BOOTSTRAP_RESAMPLES)
-    precision = baseline["rankers"]["baseline"]["validation"]["genre_precision"]
+    scores = baseline["rankers"]["baseline"]["validation"]
+    precision = scores["genre_precision"]
     if precision["mean"] is None:
         raise EvaluationError(
             "genre precision is undefined on the validation queries: "
             "no seed that got results has a top genre"
+        )
+    # With nan in the objective, `max` below would keep the first config.
+    if scores["genre_ndcg"]["mean"] is None:
+        raise EvaluationError(
+            "genre nDCG is undefined on the validation queries: "
+            "no seed that got results shares its top genre with another track"
         )
     floor = precision["mean"] - (precision["hi"] - precision["lo"])
 
