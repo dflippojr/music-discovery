@@ -444,6 +444,8 @@ def test_signal_at_any_startup_line_stops_the_launcher(
     assert any("UI_URL=" in text for text in reached)
     assert any("UI_INSTANCE=" in text for text in reached)
     assert any("serve_forever" in text for text in reached)
+    # The loop that waits for the build; a build that ends first would skip it.
+    assert any("worker.join(timeout=" in text for text in reached)
     commits = [n for n, text in enumerate(source, 1) if "# readiness commit" in text]
     assert len(commits) == 1, "start() must mark one readiness commit"
     commit = commits[0]
