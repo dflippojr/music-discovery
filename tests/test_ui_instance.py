@@ -93,6 +93,19 @@ def test_reuse_address_server_on_port_creates_no_handle_or_bundle(launcher):
 BUILD_THREAD = "ui-fixture-build"
 
 
+class WatchedThread(threading.Thread):
+    """A thread that knows whether anyone has asked if it is alive."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.looked = threading.Event()
+
+    def is_alive(self):
+        alive = super().is_alive()
+        self.looked.set()  # only now, so that the first answer is "alive"
+        return alive
+
+
 @pytest.fixture
 def building(launcher, monkeypatch):
     """A fake fixture build on the launcher's worker thread, with no data dependency."""
@@ -109,7 +122,7 @@ def building(launcher, monkeypatch):
         ports.append(instance.server_port)
         return instance
 
-    def seed(*, fail=False, hold=0.0, cancel=None):
+    def seed(*, fail=False, hold=0.0, cancel=None, until_looked=False):
         def build(bundle):
             assert threading.current_thread().name == BUILD_THREAD
             active.set()
@@ -120,6 +133,9 @@ def building(launcher, monkeypatch):
                     # Python runs the handler on the main thread, as for a real signal.
                     signal.raise_signal(cancel)
                 time.sleep(hold)  # stands in for CPU-bound work that cannot be cut
+                if until_looked:
+                    # Else the launcher's wait loop runs only if it wins a race.
+                    assert threading.current_thread().looked.wait(5)
                 (bundle / "catalog.json").write_text(
                     json.dumps({"ids": [100], "licenses": ["synthetic"]})
                 )
@@ -132,6 +148,9 @@ def building(launcher, monkeypatch):
                 active.clear()
 
         monkeypatch.setattr(launcher, "build_bundle", build)
+        if until_looked:
+            watched = SimpleNamespace(Thread=WatchedThread, Event=threading.Event)
+            monkeypatch.setattr(launcher, "threading", watched)
 
     monkeypatch.setattr(launcher, "ExclusiveHTTPServer", server)
     # Check that cleanup cannot race a build still writing the bundle.
@@ -421,7 +440,7 @@ def test_signal_at_any_startup_line_stops_the_launcher(
     It finds the lines by running start(), so a line added later is covered too.
     """
     seed, bundles, ports = building
-    seed()
+    seed(until_looked=True)
     previous_handler = signal.getsignal(cancel)
     original_serve = ThreadingHTTPServer.serve_forever
     lines = {}  # in the order they first run, which is not file order
@@ -444,7 +463,7 @@ def test_signal_at_any_startup_line_stops_the_launcher(
     assert any("UI_URL=" in text for text in reached)
     assert any("UI_INSTANCE=" in text for text in reached)
     assert any("serve_forever" in text for text in reached)
-    # The loop that waits for the build; a build that ends first would skip it.
+    # The loop that waits for the build; `until_looked` makes every pass enter it.
     assert any("worker.join(timeout=" in text for text in reached)
     commits = [n for n, text in enumerate(source, 1) if "# readiness commit" in text]
     assert len(commits) == 1, "start() must mark one readiness commit"
